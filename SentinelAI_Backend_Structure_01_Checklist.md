@@ -10,19 +10,19 @@ This task establishes the backend foundation only. Do not implement future busin
 
 ## 2. Technology stack
 
-- [ ] Node.js
-- [ ] Express.js
-- [ ] TypeScript
-- [ ] MongoDB Atlas
-- [ ] Mongoose
-- [ ] Redis
-- [ ] BullMQ (dependency and connection compatibility only; no queues or workers yet)
-- [ ] Zod
-- [ ] JWT libraries (dependency setup only; no authentication implementation yet)
-- [ ] `tsx` for development
-- [ ] Jest and Supertest for testing
-- [ ] ESLint and Prettier
-- [ ] npm as package manager
+- [x] Node.js
+- [x] Express.js
+- [x] TypeScript
+- [x] MongoDB Atlas
+- [x] Mongoose
+- [x] Redis
+- [x] BullMQ (dependency and connection compatibility only; no queues or workers yet)
+- [x] Zod
+- [x] Better Auth for session-based email/password authentication (no JWT implementation)
+- [x] `tsx` for development
+- [x] Jest and Supertest for testing
+- [x] ESLint and Prettier
+- [x] npm as package manager
 
 Do not replace or add major technologies without explaining why and asking the user first.
 
@@ -60,49 +60,50 @@ server/
 
 ## 4. Environment configuration
 
-- [ ] Create centralized environment validation with Zod.
-- [ ] Validate configuration at startup.
-- [ ] Include `PORT`.
-- [ ] Include `NODE_ENV`.
-- [ ] Include `MONGODB_URI`.
-- [ ] Include `REDIS_URL`.
-- [ ] Include `JWT_ACCESS_SECRET`.
-- [ ] Include `JWT_REFRESH_SECRET`.
-- [ ] Include `OPENAI_API_KEY`.
-- [ ] Include `FRONTEND_URL`.
-- [ ] Fail fast with readable validation errors for missing or invalid required configuration.
-- [ ] Do not require a real OpenAI key just to start the backend.
-- [ ] Never hardcode credentials or expose secrets in logs.
-- [ ] Add safe placeholders to `.env.example`.
-- [ ] Ensure `.env` and other secret-bearing files are ignored by Git.
+- [x] Create centralized environment validation with Zod.
+- [x] Validate configuration at startup.
+- [x] Include `PORT`.
+- [x] Include `NODE_ENV`.
+- [x] Include `MONGODB_URI`.
+- [x] Include `MONGODB_DB_NAME`.
+- [x] Include `REDIS_URL`.
+- [x] Include `BETTER_AUTH_URL`.
+- [x] Include `BETTER_AUTH_SECRET`.
+- [x] Include `OPENAI_API_KEY`.
+- [x] Include `FRONTEND_URL`.
+- [x] Fail fast with readable validation errors for missing or invalid required configuration.
+- [x] Do not require a real OpenAI key just to start the backend.
+- [x] Never hardcode credentials or expose secrets in logs.
+- [x] Add safe placeholders to `.env.example`.
+- [x] Ensure `.env` and other secret-bearing files are ignored by Git.
 
 Document which variables are required for startup and which are only needed by later features. Do not invent usable secrets.
 
 ## 5. MongoDB Atlas connection
 
-- [ ] Create a dedicated Mongoose connection module.
-- [ ] Connect using `MONGODB_URI`.
-- [ ] Configure suitable connection options for the installed Mongoose version.
-- [ ] Log successful connection without exposing the URI.
-- [ ] Handle initial connection failure clearly.
-- [ ] Handle unexpected disconnection or connection errors appropriately.
-- [ ] Avoid duplicate connections.
-- [ ] Ensure the HTTP server does not accept requests until the initial MongoDB connection succeeds.
-- [ ] Export a safe connection-status check for the health endpoint.
-- [ ] Do not create business schemas or collections in this task.
+- [x] Create a dedicated Mongoose connection module.
+- [x] Connect using `MONGODB_URI`.
+- [x] Configure suitable connection options for the installed Mongoose version.
+- [x] Log successful connection without exposing the URI.
+- [x] Handle initial connection failure clearly.
+- [x] Handle unexpected disconnection or connection errors appropriately.
+- [x] Avoid duplicate connections.
+- [x] Ensure the HTTP server does not accept requests until the initial MongoDB connection succeeds.
+- [x] Export a safe connection-status check for the health endpoint.
+- [x] Do not create business schemas or collections in this task.
 
 MongoDB Atlas is the hosted database. MongoDB Compass is a GUI client the user may use to inspect Atlas data; Compass is not the database server.
 
 ## 6. Redis connection
 
-- [ ] Create a dedicated Redis connection module.
-- [ ] Use `REDIS_URL`.
-- [ ] Use a Redis client compatible with BullMQ.
-- [ ] Configure connection and retry behaviour deliberately; avoid endless or excessive retry loops.
-- [ ] Handle connection errors.
-- [ ] Expose a safe connection-status check for health reporting.
-- [ ] Support graceful shutdown.
-- [ ] Do not create queues, workers, processors, or business jobs yet.
+- [x] Create a dedicated Redis connection module.
+- [x] Use `REDIS_URL`.
+- [x] Use a Redis client compatible with BullMQ.
+- [x] Configure connection and retry behaviour deliberately; avoid endless or excessive retry loops.
+- [x] Handle connection errors.
+- [x] Expose a safe connection-status check for health reporting.
+- [x] Support graceful shutdown.
+- [x] Do not create queues, workers, processors, or business jobs yet.
 
 ## 7. Express application setup
 
@@ -110,28 +111,28 @@ Keep application construction separate from process startup.
 
 ### `app.ts`
 
-- [ ] Initialize and configure Express.
-- [ ] Configure JSON parsing with a sensible request-size limit.
-- [ ] Configure URL-encoded parsing.
-- [ ] Configure CORS using `FRONTEND_URL`.
-- [ ] Add basic request logging without logging secrets or sensitive bodies.
-- [ ] Register `/api/v1/health`.
-- [ ] Register not-found middleware after routes.
-- [ ] Register centralized error middleware last.
-- [ ] Export the configured app without opening network or database connections.
+- [x] Initialize and configure Express.
+- [x] Configure JSON parsing with a sensible request-size limit.
+- [x] Configure URL-encoded parsing.
+- [x] Configure CORS using `FRONTEND_URL`.
+- [x] Add basic request logging without logging secrets or sensitive bodies.
+- [x] Register `/api/v1/health`.
+- [x] Register not-found middleware after routes.
+- [x] Register centralized error middleware last.
+- [x] Export the configured app without opening network or database connections.
 
 ### `server.ts`
 
-- [ ] Validate environment configuration.
-- [ ] Connect to MongoDB.
-- [ ] Connect to Redis.
-- [ ] Start the HTTP server only after required initial connections succeed.
-- [ ] Handle startup failures and exit with a non-zero status where appropriate.
-- [ ] Handle `SIGINT` and `SIGTERM`.
-- [ ] Prevent duplicate shutdown execution.
-- [ ] During graceful shutdown, stop accepting new HTTP connections and close the HTTP server.
-- [ ] Close Redis and MongoDB connections.
-- [ ] Ensure shutdown errors are logged safely and do not cause repeated shutdown attempts.
+- [x] Validate environment configuration.
+- [x] Connect to MongoDB.
+- [x] Connect to Redis.
+- [x] Start the HTTP server only after required initial connections succeed.
+- [x] Handle startup failures and exit with a non-zero status where appropriate.
+- [x] Handle `SIGINT` and `SIGTERM`.
+- [x] Prevent duplicate shutdown execution.
+- [x] During graceful shutdown, stop accepting new HTTP connections and close the HTTP server.
+- [x] Close Redis and MongoDB connections.
+- [x] Ensure shutdown errors are logged safely and do not cause repeated shutdown attempts.
 
 ## 8. Health check endpoint
 
@@ -139,76 +140,76 @@ Implement:
 
 `GET /api/v1/health`
 
-- [ ] Return application status.
-- [ ] Return current timestamp.
-- [ ] Return application environment.
-- [ ] Return MongoDB connection status.
-- [ ] Return Redis connection status.
-- [ ] Return HTTP 200 only when all required dependencies are healthy.
-- [ ] Return an appropriate non-200 status when a required dependency is unavailable.
-- [ ] Do not expose connection strings, credentials, stack traces, or other sensitive internal details.
+- [x] Return application status.
+- [x] Return current timestamp.
+- [x] Return application environment.
+- [x] Return MongoDB connection status.
+- [x] Return Redis connection status.
+- [x] Return HTTP 200 only when all required dependencies are healthy.
+- [x] Return an appropriate non-200 status when a required dependency is unavailable.
+- [x] Do not expose connection strings, credentials, stack traces, or other sensitive internal details.
 
 Use a consistent, documented JSON response shape.
 
 ## 9. Error handling
 
-- [ ] Implement centralized error middleware.
-- [ ] Implement not-found middleware.
-- [ ] Handle malformed JSON with an appropriate client error response.
-- [ ] Use appropriate HTTP status codes.
-- [ ] Return a consistent JSON error format.
-- [ ] Avoid exposing internal stack traces in production.
-- [ ] Keep the error-handling approach reusable by future modules.
+- [x] Implement centralized error middleware.
+- [x] Implement not-found middleware.
+- [x] Handle malformed JSON with an appropriate client error response.
+- [x] Use appropriate HTTP status codes.
+- [x] Return a consistent JSON error format.
+- [x] Avoid exposing internal stack traces in production.
+- [x] Keep the error-handling approach reusable by future modules.
 
 ## 10. Logger
 
-- [ ] Create a centralized logger.
-- [ ] Support `info`, `warn`, `error`, and `debug` levels.
-- [ ] Include timestamps.
-- [ ] Respect `NODE_ENV`.
-- [ ] Avoid logging passwords, tokens, API keys, database URLs, authorization headers, or sensitive request bodies.
-- [ ] Keep the implementation simple; do not add a complex logging platform.
+- [x] Create a centralized logger.
+- [x] Support `info`, `warn`, `error`, and `debug` levels.
+- [x] Include timestamps.
+- [x] Respect `NODE_ENV`.
+- [x] Avoid logging passwords, tokens, API keys, database URLs, authorization headers, or sensitive request bodies.
+- [x] Keep the implementation simple; do not add a complex logging platform.
 
 ## 11. Scripts and tooling
 
-- [ ] Add a development script.
-- [ ] Add a production build script.
-- [ ] Add a production start script.
-- [ ] Add a TypeScript type-check script.
-- [ ] Add a lint script.
-- [ ] Add a format script and, if useful, a format-check script.
-- [ ] Add a test script.
-- [ ] Configure TypeScript correctly for the chosen Node.js module system.
-- [ ] Ensure the build output and runtime start command agree.
+- [x] Add a development script.
+- [x] Add a production build script.
+- [x] Add a production start script.
+- [x] Add a TypeScript type-check script.
+- [x] Add a lint script.
+- [x] Add a format script and, if useful, a format-check script.
+- [x] Add a test script.
+- [x] Configure TypeScript correctly for the chosen Node.js module system.
+- [x] Ensure the build output and runtime start command agree.
 
 ## 12. Tests
 
 Tests must not require a live MongoDB Atlas or Redis connection.
 
-- [ ] Configure Jest and Supertest for the TypeScript project.
-- [ ] Ensure importing `app.ts` does not start the server or open external connections.
-- [ ] Test that the health endpoint returns the expected response structure using mocked dependency status.
-- [ ] Test that an unknown route returns the expected 404 response.
-- [ ] Test malformed JSON handling.
-- [ ] Test that centralized error handling returns the consistent error format.
-- [ ] Ensure tests clean up resources and do not hang.
+- [x] Configure Jest and Supertest for the TypeScript project.
+- [x] Ensure importing `app.ts` does not start the server or open external connections.
+- [x] Test that the health endpoint returns the expected response structure using mocked dependency status.
+- [x] Test that an unknown route returns the expected 404 response.
+- [x] Test malformed JSON handling.
+- [x] Test that centralized error handling returns the consistent error format.
+- [x] Ensure tests clean up resources and do not hang.
 
 If a test requires a different design decision, make the smallest appropriate change and document it.
 
 ## 13. README documentation
 
-- [ ] Describe SentinelAI briefly.
-- [ ] List the backend technology stack.
-- [ ] Document prerequisites.
-- [ ] Document installation commands.
-- [ ] Explain how to create/configure a MongoDB Atlas database and obtain its connection string.
-- [ ] Explain how to configure Redis.
-- [ ] Explain environment variable setup using `.env.example`.
-- [ ] Document local development startup.
-- [ ] Document build and production startup commands.
-- [ ] Document the health endpoint and response fields.
-- [ ] Explain that MongoDB Compass can connect to the Atlas cluster for database inspection.
-- [ ] Do not include real credentials.
+- [x] Describe SentinelAI briefly.
+- [x] List the backend technology stack.
+- [x] Document prerequisites.
+- [x] Document installation commands.
+- [x] Explain how to create/configure a MongoDB Atlas database and obtain its connection string.
+- [x] Explain how to configure Redis.
+- [x] Explain environment variable setup using `.env.example`.
+- [x] Document local development startup.
+- [x] Document build and production startup commands.
+- [x] Document the health endpoint and response fields.
+- [x] Explain that MongoDB Compass can connect to the Atlas cluster for database inspection.
+- [x] Do not include real credentials.
 
 ## 14. Strict scope boundaries
 
@@ -229,42 +230,46 @@ The following are explicitly out of scope for Structure 01:
 
 These unchecked boxes are scope exclusions, not tasks to complete.
 
+> **Update:** the user later explicitly requested core authentication and Structure 02 work, so the
+> authentication exclusion is superseded. Core Better Auth email/password authentication is now
+> implemented; telemetry, incidents, queues/workers, and AI features remain out of scope.
+
 ## 15. Quality and execution rules
 
-- [ ] Inspect the existing repository before changing files. Preserve existing user work.
-- [ ] If the target backend folder already contains files, inspect them and avoid overwriting unrelated work.
-- [ ] Implement only this document's scope.
-- [ ] Prefer simple, maintainable solutions over unnecessary abstractions.
-- [ ] Do not silently change the agreed stack or architecture.
-- [ ] Do not silently skip a requirement.
-- [ ] If a requirement is blocked, explain the blocker and stop that part rather than pretending it is complete.
-- [ ] After implementation, run the relevant build, type-check, lint, formatting, and test commands.
-- [ ] Fix issues introduced by this task and rerun the relevant checks.
-- [ ] Review the final diff for accidental changes, secrets, generated files, and out-of-scope work.
-- [ ] Keep this checklist accurate as work progresses.
+- [x] Inspect the existing repository before changing files. Preserve existing user work.
+- [x] If the target backend folder already contains files, inspect them and avoid overwriting unrelated work.
+- [x] Implement only this document's scope.
+- [x] Prefer simple, maintainable solutions over unnecessary abstractions.
+- [x] Do not silently change the agreed stack or architecture.
+- [x] Do not silently skip a requirement.
+- [x] If a requirement is blocked, explain the blocker and stop that part rather than pretending it is complete.
+- [x] After implementation, run the relevant build, type-check, lint, formatting, and test commands.
+- [x] Fix issues introduced by this task and rerun the relevant checks.
+- [x] Review the final diff for accidental changes, secrets, generated files, and out-of-scope work.
+- [x] Keep this checklist accurate as work progresses.
 
 ## 16. Completion criteria
 
 This structure is complete only when:
 
-- [ ] The required backend structure exists.
-- [ ] Environment validation works.
-- [ ] MongoDB connection handling is implemented.
-- [ ] Redis connection handling is implemented.
-- [ ] The Express app is independently importable for tests.
-- [ ] The server starts only after required connections succeed.
-- [ ] Health endpoint reports dependency status safely.
-- [ ] Error and not-found middleware work.
-- [ ] Logger is configured safely.
-- [ ] Graceful shutdown is implemented.
-- [ ] README and `.env.example` are complete.
-- [ ] TypeScript build passes.
-- [ ] Type checking passes.
-- [ ] Lint passes.
-- [ ] Formatting check passes.
-- [ ] Tests pass.
-- [ ] Final diff has been reviewed.
-- [ ] Final report has been provided to the user.
+- [x] The required backend structure exists.
+- [x] Environment validation works.
+- [x] MongoDB connection handling is implemented.
+- [x] Redis connection handling is implemented.
+- [x] The Express app is independently importable for tests.
+- [x] The server starts only after required connections succeed.
+- [x] Health endpoint reports dependency status safely.
+- [x] Error and not-found middleware work.
+- [x] Logger is configured safely.
+- [x] Graceful shutdown is implemented.
+- [x] README and `.env.example` are complete.
+- [x] TypeScript build passes.
+- [x] Type checking passes.
+- [x] Lint passes.
+- [x] Formatting check passes.
+- [x] Tests pass.
+- [x] Final diff has been reviewed.
+- [x] Final report has been provided to the user.
 
 Do not mark a checkbox complete until the corresponding work has actually been implemented and verified. If external credentials are unavailable, distinguish code-level verification from a live connectivity test. Never claim a live Atlas or Redis connection was tested unless it was.
 

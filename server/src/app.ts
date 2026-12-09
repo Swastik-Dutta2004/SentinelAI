@@ -1,4 +1,4 @@
-import cors from 'cors';
+import cors, { type CorsOptions } from 'cors';
 import express, { type Express, type RequestHandler } from 'express';
 import { toNodeHandler } from 'better-auth/node';
 import { auth } from './config/auth.js';
@@ -31,7 +31,23 @@ const requestLogger: RequestHandler = (req, res, next) => {
 export const app: Express = express();
 
 app.disable('x-powered-by');
-app.use(cors({ origin: env.FRONTEND_URL, credentials: true }));
+
+// Only the configured frontend origin may read credentialed responses.
+// Requests without an Origin header (curl, server-to-server) are allowed;
+// browsers always send Origin for cross-origin requests.
+const corsOptions: CorsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || origin === env.FRONTEND_URL) {
+      callback(null, true);
+      return;
+    }
+
+    callback(null, false);
+  },
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
 app.use(requestLogger);
 
 // Better Auth must be mounted before JSON body parsing; its handler reads the

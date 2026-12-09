@@ -1,6 +1,5 @@
-import type { Session, User } from 'better-auth';
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.middleware.js';
+import { getAuthContext, requireAuth } from '../middleware/auth.middleware.js';
 
 export const authRouter = Router();
 
@@ -8,23 +7,8 @@ export const authRouter = Router();
  * Returns the authenticated user and a safe subset of the session. Session
  * tokens are deliberately never returned by this endpoint.
  */
-authRouter.get('/me', requireAuth, (_req, res) => {
-  const user = res.locals.user as User;
-  const session = res.locals.session as Session;
+authRouter.get('/me', requireAuth, (req, res) => {
+  const { user, session } = getAuthContext(req);
 
-  res.status(200).json({
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      image: user.image ?? null,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-    },
-    session: {
-      id: session.id,
-      expiresAt: session.expiresAt,
-    },
-  });
+  res.status(200).json({ user, session });
 });

@@ -24,15 +24,32 @@ const database: BetterAuthOptions['database'] =
  * Email + password authentication is enabled and sessions are persisted in
  * MongoDB using Better Auth's official MongoDB adapter. No hosted Better Auth
  * Infrastructure plugins (dash/sentinel) are used.
+ *
+ * Security decisions:
+ * - Trusted origins are restricted to the configured frontend origin (no wildcard).
+ * - Session tokens live in HttpOnly, SameSite=Lax cookies set by Better Auth.
+ * - `Secure` is enabled whenever the public backend URL uses HTTPS, so local
+ *   HTTP development works while production requires HTTPS.
+ * - Sessions last 7 days and are refreshed at most once per day.
  */
+const useSecureCookies = env.BETTER_AUTH_URL.startsWith('https://');
+
 export const auth = betterAuth({
   baseURL: env.BETTER_AUTH_URL,
+  basePath: '/api/auth',
   secret: env.BETTER_AUTH_SECRET,
   database,
   emailAndPassword: {
     enabled: true,
   },
+  session: {
+    expiresIn: 60 * 60 * 24 * 7,
+    updateAge: 60 * 60 * 24,
+  },
   trustedOrigins: [env.FRONTEND_URL],
+  advanced: {
+    useSecureCookies,
+  },
 });
 
 /**

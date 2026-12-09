@@ -25,13 +25,18 @@ server/
 │   ├── routes/
 │   │   ├── auth.routes.ts      # GET /api/v1/auth/me (protected)
 │   │   └── health.routes.ts    # GET /api/v1/health
+│   ├── types/
+│   │   ├── auth.ts             # minimal AuthUser/AuthSession/AuthContext
+│   │   └── express.d.ts        # Express Request.auth augmentation
 │   ├── utils/
 │   │   └── logger.ts           # centralized, secret-redacting logger
 │   ├── app.ts                  # builds the Express app (no connections)
 │   └── server.ts               # startup, connections, graceful shutdown
 ├── tests/
 │   ├── setup-env.ts            # deterministic test environment
-│   ├── auth.test.ts            # Better Auth sign-up/sign-in/session/route tests
+│   ├── auth.test.ts            # sign-up/sign-in/session/sign-out flows
+│   ├── auth.middleware.test.ts # mocked session lookup and 401/500 paths
+│   ├── cors.test.ts            # allowed/disallowed origins and preflight
 │   └── health.test.ts          # health, 404, malformed JSON, error handling
 ├── .env.example
 ├── .gitignore
@@ -166,7 +171,8 @@ emitted files run natively on Node.js.
 
 Core email/password authentication is implemented with
 [Better Auth](https://www.better-auth.com/) and persisted in MongoDB. No hosted Better Auth
-Infrastructure dashboard or plugins are used; token-based API keys remain future work.
+Infrastructure dashboard, plugins, or API keys are used. Authentication is **session-based**:
+Better Auth sets an HTTP-only cookie, and there is no custom JWT access/refresh token system.
 
 The handler is mounted at `/api/auth/*` **before** `express.json()`, because Better Auth reads the raw
 request stream. `BETTER_AUTH_URL` must be this backend's public origin, and `BETTER_AUTH_SECRET` must
@@ -184,18 +190,62 @@ be at least 32 characters.
 `auth.api.getSession()`. It returns `401` with the standard error shape when no valid session exists,
 and it never returns the session token.
 
-Example:
+### Sessions and cookies
+
+- Sessions expire after **7 days** and are refreshed at most **once per day**.
+- Cookies are `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` whenever `BETTER_AUTH_URL` uses
+  HTTPS. Local HTTP development therefore works without `Secure`.
+- `FRONTEND_URL` is the only trusted CORS/Better Auth origin. Wildcards are not used.
+- In production, environment validation rejects non-HTTPS or localhost values for
+  `BETTER_AUTH_URL` and `FRONTEND_URL`, and rejects placeholder `BETTER_AUTH_SECRET` values.
+
+This configuration assumes the frontend and backend are **same-site** (for example,
+`http://localhost:3000` → `http://localhost:5000`, or two subdomains of one site). If they are
+deployed on genuinely different sites, `SameSite=Lax` will not send the session cookie; that topology
+requires `SameSite=None; Secure` plus a deliberate change to the cookie configuration.
+
+### Browser client requirements
+
+Cross-origin browser requests must opt in to credentials, or the session cookie will not be sent:
+
+```js
+fetch('http://localhost:5000/api/auth/get-session', { credentials: 'include' });
+// Axios equivalent: { withCredentials: true }
+```
+
+CORS allows only `FRONTEND_URL` and sets `Access-Control-Allow-Credentials: true`. Preflight
+`OPTIONS` requests for Better Auth routes are answered by the CORS middleware before authentication.
+
+### Local verification
 
 ```bash
-curl -i -X POST http://localhost:5000/api/auth/sign-up/email \
+# Sign up (saves the session cookie)
+curl -i -c cookies.txt -X POST http://localhost:5000/api/auth/sign-up/email \
   -H "Content-Type: application/json" \
   -H "Origin: http://localhost:3000" \
   -d '{"name":"Ada Lovelace","email":"ada@example.com","password":"correct-horse-battery-staple"}'
+
+# Read the session and the protected user endpoint
+curl -i -b cookies.txt http://localhost:5000/api/auth/get-session
+curl -i -b cookies.txt http://localhost:5000/api/v1/auth/me
+
+# Sign out and confirm the old cookie no longer authenticates
+curl -i -b cookies.txt -c cookies.txt -X POST http://localhost:5000/api/auth/sign-out \
+  -H "Origin: http://localhost:3000"
+curl -i -b cookies.txt http://localhost:5000/api/auth/get-session
 ```
 
-Better Auth sets an HTTP-only session cookie. Send it back on subsequent requests (use a cookie jar
-with `curl -c cookies.txt -b cookies.txt`). Better Auth owns the response shapes for its routes; the
-application's centralized error format applies to non-auth routes.
+Better Auth owns the response shapes for its routes; the application's centralized error format
+applies to non-auth routes.
+
+### Authorization rule for future handlers
+
+Authentication proves identity; it does not grant access to every resource. `requireAuth` attaches a
+minimal typed context to `req.auth` (`user.id`, safe profile fields, session id/expiry — never the raw
+token). Future handlers **must** scope user-owned queries to `req.auth.user.id` (and later, the
+authorized organization/service context). Never accept a user ID from a request body, query string,
+or arbitrary header as proof of identity or ownership. Roles, memberships, and ownership schemas are
+deferred to a later structure.
 
 ## Health endpoint
 
@@ -283,6 +333,10 @@ npm test
 Tests use Better Auth's in-memory adapter and mock MongoDB/Redis status, so they do not require live
 Atlas or Redis connections and do not open external connections. Importing `src/app.ts` only builds
 the Express application; startup and connection logic live in `src/server.ts`.
+
+Authentication coverage includes sign-up, invalid/duplicate sign-up, sign-in success/failure,
+email-enumeration resistance, cookie attributes, session retrieval, the protected `/api/v1/auth/me`
+route, sign-out invalidation, mocked session-lookup failures, and CORS allowed/disallowed origins.
 
 ## Logging and shutdown
 

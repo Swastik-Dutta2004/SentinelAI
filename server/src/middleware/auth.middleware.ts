@@ -1,12 +1,15 @@
-import type { Session, User } from 'better-auth';
 import { fromNodeHeaders } from 'better-auth/node';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { auth } from '../config/auth.js';
+import { toAuthContext, type AuthContext } from '../types/auth.js';
 
 /**
  * Rejects the request with the application's standard error shape unless a
- * valid Better Auth session accompanies it. On success the session and user are
- * exposed through `res.locals` for downstream handlers.
+ * valid Better Auth session accompanies it. On success a minimal, typed
+ * context is attached to `req.auth` for downstream handlers.
+ *
+ * Session lookup failures are forwarded to the centralized error handler so
+ * they surface as a safe 500 instead of being mistaken for authentication.
  */
 export const requireAuth: RequestHandler = async (req, res, next) => {
   try {
@@ -25,10 +28,21 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
       return;
     }
 
-    res.locals.session = result.session satisfies Session;
-    res.locals.user = result.user satisfies User;
+    req.auth = toAuthContext(result);
     next();
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * Returns the authenticated context. Call this only from handlers protected by
+ * `requireAuth`; throwing here indicates a wiring mistake, not a client error.
+ */
+export const getAuthContext = (req: Request): AuthContext => {
+  if (!req.auth) {
+    throw new Error('Authenticated context is missing; requireAuth must run first');
+  }
+
+  return req.auth;
 };

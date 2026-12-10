@@ -1,0 +1,104 @@
+import { Types, type Schema } from 'mongoose';
+import { Organization } from '../src/models/organization.model.js';
+import { OrganizationMembership } from '../src/models/organization-membership.model.js';
+import { Service } from '../src/models/service.model.js';
+import { slugify } from '../src/utils/slug.js';
+import { HttpError } from '../src/utils/http-error.js';
+
+const isUniqueIndex = (schema: Schema, fields: Record<string, number>): boolean => {
+  const expected = JSON.stringify(fields);
+
+  return schema.indexes().some(([definition, options]) => {
+    return JSON.stringify(definition) === expected && options?.unique === true;
+  });
+};
+
+describe('organization model', () => {
+  it('defines a database-level unique index on slug', () => {
+    expect(isUniqueIndex(Organization.schema, { slug: 1 })).toBe(true);
+  });
+
+  it('requires a name and slug', async () => {
+    const organization = new Organization({});
+
+    await expect(organization.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({
+        name: expect.anything(),
+        slug: expect.anything(),
+      }),
+    });
+  });
+
+  it('defaults the internal serialization revision to zero', () => {
+    const organization = new Organization({ name: 'Acme', slug: 'acme' });
+
+    expect(organization.revision).toBe(0);
+  });
+});
+
+describe('organization membership model', () => {
+  it('enforces one membership per user per organization with a compound unique index', () => {
+    expect(isUniqueIndex(OrganizationMembership.schema, { organizationId: 1, userId: 1 })).toBe(
+      true,
+    );
+  });
+
+  it('accepts only the explicit role set', async () => {
+    const membership = new OrganizationMembership({
+      organizationId: new Types.ObjectId(),
+      userId: 'user-1',
+      role: 'superuser',
+    });
+
+    await expect(membership.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({
+        role: expect.anything(),
+      }),
+    });
+    expect(['owner', 'admin', 'member']).toContain(
+      new OrganizationMembership({
+        organizationId: new Types.ObjectId(),
+        userId: 'user-1',
+        role: 'admin',
+      }).role,
+    );
+  });
+});
+
+describe('service model', () => {
+  it('enforces a unique service slug within an organization', () => {
+    expect(isUniqueIndex(Service.schema, { organizationId: 1, slug: 1 })).toBe(true);
+  });
+
+  it('requires an organization and name', async () => {
+    const service = new Service({});
+
+    await expect(service.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({
+        organizationId: expect.anything(),
+        name: expect.anything(),
+      }),
+    });
+  });
+
+  it('defaults environment to production and active status to true', () => {
+    const service = new Service({
+      organizationId: new Types.ObjectId(),
+      name: 'Checkout API',
+      slug: 'checkout-api',
+    });
+
+    expect(service.environment).toBe('production');
+    expect(service.isActive).toBe(true);
+  });
+});
+
+describe('slug normalization', () => {
+  it('produces a normalized slug from a display name', () => {
+    expect(slugify('  Payment Gateway (EU)  ')).toBe('payment-gateway-eu');
+  });
+
+  it('rejects names that contain no letters or numbers', () => {
+    expect(() => slugify('!!!')).toThrow(HttpError);
+  });
+});

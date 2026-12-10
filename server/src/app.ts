@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/error.middleware.js';
 import { notFoundHandler } from './middleware/not-found.middleware.js';
 import { authRouter } from './routes/auth.routes.js';
 import { healthRouter } from './routes/health.routes.js';
+import { organizationRouter } from './routes/organization.routes.js';
 import { logger } from './utils/logger.js';
 
 const requestLogger: RequestHandler = (req, res, next) => {
@@ -84,6 +85,7 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 app.use('/api/v1/health', healthRouter);
 app.use('/api/v1/auth', authRouter);
+app.use('/api/v1/organizations', organizationRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

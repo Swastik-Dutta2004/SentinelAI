@@ -4,9 +4,10 @@ SentinelAI is an AI-powered API observability and incident intelligence platform
 APIs, collect telemetry, detect incidents, and use an LLM to analyze errors and suggest possible root
 causes.
 
-This repository contains **Structure 01: the backend foundation**, plus core email/password
-authentication powered by Better Auth. Telemetry ingestion, incidents, queues/workers, and AI
-features are intentionally not implemented yet.
+This repository contains the backend foundation (Structures 01–03): core email/password
+authentication powered by Better Auth, plus organizations, memberships, and monitored-service
+management. Telemetry ingestion, incidents, queues/workers, and AI features are intentionally not
+implemented yet.
 
 ## Backend structure
 
@@ -19,17 +20,35 @@ server/
 │   │   ├── auth.ts             # Better Auth (email/password + MongoDB adapter)
 │   │   └── redis.ts            # ioredis connection, status, disconnect
 │   ├── middleware/
-│   │   ├── auth.middleware.ts      # requireAuth session guard
-│   │   ├── error.middleware.ts     # centralized JSON error responses
-│   │   └── not-found.middleware.ts # consistent 404 responses
+│   │   ├── auth.middleware.ts          # requireAuth session guard
+│   │   ├── organization.middleware.ts  # membership + role authorization
+│   │   ├── error.middleware.ts         # centralized JSON error responses
+│   │   └── not-found.middleware.ts     # consistent 404 responses
+│   ├── models/
+│   │   ├── organization.model.ts           # Organization + unique slug index
+│   │   ├── organization-membership.model.ts # user ↔ organization roles
+│   │   └── service.model.ts                # Service + per-org unique slug index
 │   ├── routes/
 │   │   ├── auth.routes.ts      # GET /api/v1/auth/me (protected)
-│   │   └── health.routes.ts    # GET /api/v1/health
+│   │   ├── health.routes.ts    # GET /api/v1/health
+│   │   ├── organization.routes.ts # organization + membership endpoints
+│   │   └── service.routes.ts      # nested service endpoints
+│   ├── services/
+│   │   ├── organization.service.ts # organization/membership data access
+│   │   └── service.service.ts      # organization-scoped service data access
+│   ├── validation/
+│   │   ├── organization.validation.ts # Zod schemas for organization input
+│   │   └── service.validation.ts      # Zod schemas for service input
 │   ├── types/
 │   │   ├── auth.ts             # minimal AuthUser/AuthSession/AuthContext
-│   │   └── express.d.ts        # Express Request.auth augmentation
+│   │   ├── organization.ts     # organization/membership/service view types
+│   │   └── express.d.ts        # Express Request.auth/.organization augmentation
 │   ├── utils/
-│   │   └── logger.ts           # centralized, secret-redacting logger
+│   │   ├── http-error.ts       # safe client-facing error type
+│   │   ├── logger.ts           # centralized, secret-redacting logger
+│   │   ├── mongo-error.ts      # duplicate-key/transaction detection
+│   │   ├── slug.ts             # server-side slug normalization
+│   │   └── validation.ts       # Zod request parsing helper
 │   ├── app.ts                  # builds the Express app (no connections)
 │   └── server.ts               # startup, connections, graceful shutdown
 ├── tests/
@@ -37,7 +56,12 @@ server/
 │   ├── auth.test.ts            # sign-up/sign-in/session/sign-out flows
 │   ├── auth.middleware.test.ts # mocked session lookup and 401/500 paths
 │   ├── cors.test.ts            # allowed/disallowed origins and preflight
-│   └── health.test.ts          # health, 404, malformed JSON, error handling
+│   ├── health.test.ts          # health, 404, malformed JSON, error handling
+│   ├── models.test.ts          # schema indexes, required fields, defaults
+│   ├── organization.service.test.ts # scoping, role safeguards, duplicate keys
+│   ├── organizations.routes.test.ts # organization/membership authorization
+│   ├── service.service.test.ts      # service scoping and conflict handling
+│   └── services.routes.test.ts      # service authorization and validation
 ├── .env.example
 ├── .gitignore
 ├── .prettierrc
@@ -170,9 +194,11 @@ emitted files run natively on Node.js.
 ## Authentication (Better Auth)
 
 Core email/password authentication is implemented with
-[Better Auth](https://www.better-auth.com/) and persisted in MongoDB. No hosted Better Auth
-Infrastructure dashboard, plugins, or API keys are used. Authentication is **session-based**:
-Better Auth sets an HTTP-only cookie, and there is no custom JWT access/refresh token system.
+[Better Auth](https://www.better-auth.com/) and persisted in MongoDB. The Better Auth
+Infrastructure `dash()` plugin is also registered (disabled in tests) for dashboard integration; it
+does not replace the app's session-based authentication and is unrelated to OAuth. Authentication is
+**session-based**: Better Auth sets an HTTP-only cookie, and there is no custom JWT access/refresh
+token system.
 
 The handler is mounted at `/api/auth/*` **before** `express.json()`, because Better Auth reads the raw
 request stream. `BETTER_AUTH_URL` must be this backend's public origin, and `BETTER_AUTH_SECRET` must
@@ -242,10 +268,117 @@ applies to non-auth routes.
 
 Authentication proves identity; it does not grant access to every resource. `requireAuth` attaches a
 minimal typed context to `req.auth` (`user.id`, safe profile fields, session id/expiry — never the raw
-token). Future handlers **must** scope user-owned queries to `req.auth.user.id` (and later, the
-authorized organization/service context). Never accept a user ID from a request body, query string,
-or arbitrary header as proof of identity or ownership. Roles, memberships, and ownership schemas are
-deferred to a later structure.
+token). Handlers **must** scope user-owned queries to `req.auth.user.id`, and organization-scoped
+queries to the context verified by `requireOrganizationMembership`. Never accept a user ID, owner
+ID, role, or organization ID from a request body, query string, or arbitrary header as proof of
+identity, ownership, or permission.
+
+## Organizations and services
+
+Structure 03 adds organizations, memberships, and monitored services. Better Auth remains the only
+authentication and user system: `OrganizationMembership` stores the Better Auth user ID as a plain
+string and never duplicates user records.
+
+### Data models
+
+| Model                    | Collection                 | Key rules                                                                                                                                                                                                     |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Organization`           | `organizations`            | `name` (2–100 chars) and a server-derived normalized `slug`; unique index on `slug`; timestamps.                                                                                                              |
+| `OrganizationMembership` | `organization_memberships` | `organizationId`, Better Auth `userId`, and role (`owner` \| `admin` \| `member`); compound unique index on `{ organizationId, userId }`.                                                                     |
+| `Service`                | `services`                 | `organizationId`, `name`, per-organization normalized `slug`, optional `description`, `environment` (default `production`), `isActive` (default `true`); compound unique index on `{ organizationId, slug }`. |
+
+Clients never submit slugs. They are derived from the name on the server, normalized to lowercase
+hyphenated text, and uniqueness is enforced by MongoDB. Duplicate organization or service slugs
+return `409 CONFLICT`.
+
+### Roles
+
+| Role     | Permissions                                                                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `owner`  | Full organization management: update/delete the organization, manage services, list members, change roles, remove members.                                   |
+| `admin`  | Update the organization and manage services; list members; remove plain members only. Cannot delete the organization, change roles, or remove owners/admins. |
+| `member` | Read organization and service data; list members.                                                                                                            |
+
+Roles are loaded from the database on every request; the client cannot supply or change them during
+authorization. Ownership transfer is not implemented, so the role-change endpoint accepts only
+`admin` or `member`.
+
+### Endpoints
+
+All routes require a valid Better Auth session cookie and return the standard error shape.
+
+| Method   | Path                                                          | Access                                                 |
+| -------- | ------------------------------------------------------------- | ------------------------------------------------------ |
+| `POST`   | `/api/v1/organizations`                                       | Any authenticated user (creator becomes owner)         |
+| `GET`    | `/api/v1/organizations`                                       | Authenticated (only organizations the user belongs to) |
+| `GET`    | `/api/v1/organizations/:organizationId`                       | Organization members                                   |
+| `PATCH`  | `/api/v1/organizations/:organizationId`                       | Owner, admin                                           |
+| `DELETE` | `/api/v1/organizations/:organizationId`                       | Owner                                                  |
+| `GET`    | `/api/v1/organizations/:organizationId/members`               | Organization members                                   |
+| `PATCH`  | `/api/v1/organizations/:organizationId/members/:membershipId` | Owner                                                  |
+| `DELETE` | `/api/v1/organizations/:organizationId/members/:membershipId` | Owner, admin                                           |
+| `POST`   | `/api/v1/organizations/:organizationId/services`              | Owner, admin                                           |
+| `GET`    | `/api/v1/organizations/:organizationId/services`              | Organization members                                   |
+| `GET`    | `/api/v1/organizations/:organizationId/services/:serviceId`   | Organization members                                   |
+| `PATCH`  | `/api/v1/organizations/:organizationId/services/:serviceId`   | Owner, admin                                           |
+| `DELETE` | `/api/v1/organizations/:organizationId/services/:serviceId`   | Owner, admin (deactivates the service)                 |
+
+List endpoints accept `limit` (1–100, default 50) and `offset` (default 0) and cap responses.
+
+### Authorization and safety rules
+
+- `requireAuth` runs first, then `requireOrganizationMembership` validates the 24-character
+  `:organizationId`, loads the organization, and verifies membership for `req.auth.user.id`.
+  `requireOrganizationRole` then enforces the allowed roles.
+- Every organization-scoped query includes the authorized `organizationId`. Service and membership
+  lookups also include the parent `organizationId`, so an ID from another organization cannot grant
+  access; cross-organization requests return `404` instead of exposing the resource.
+- Requests for an existing organization by a non-member return `403`; a missing organization returns
+  `404`. Unauthenticated requests return `401`.
+- Zod schemas are strict: unexpected fields such as `ownerId`, `role`, `slug`, `organizationId`, or
+  timestamps are rejected with `400` rather than silently ignored.
+- The service rejects demoting or removing the last owner. Owners cannot be removed through the
+  membership endpoint at all, and admins can remove only plain members. Concurrent owner demotions
+  are serialized only when MongoDB transactions are supported (see limitations).
+- Deleting a service **deactivates** it (`isActive: false`) as the least destructive convention that
+  preserves references for future telemetry. Deleting an organization removes its memberships and
+  services; with a transaction the deletes are atomic, and on a standalone deployment (no
+  transactions) the organization is deleted first so dependents are never reachable.
+
+### Example
+
+```bash
+# Create an organization; the caller becomes its owner
+curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Acme Observability"}'
+
+# Add a service (slug is generated server-side)
+curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations/<organizationId>/services \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Checkout API","environment":"production"}'
+```
+
+### Known limitations and deferred work
+
+- There is no add-member, invitation, or ownership-transfer endpoint in this structure, so
+  `admin`/`member` memberships are created only by direct database data or a later structure.
+- Service ingestion credentials/API keys are **not** implemented. No agreed credential design exists
+  yet, so they are deferred to a later telemetry-ingestion structure. The `Service` model stores no
+  secrets.
+- Last-owner demotion protection is transactional only when the MongoDB deployment supports
+  transactions (for example an Atlas replica set). On a standalone deployment there are no
+  transactions or transaction retries, so concurrent owner demotions are **not** guaranteed to be
+  prevented. The service still performs an atomic organization-level revision increment, but the
+  owner check and the membership change cannot be made one atomic operation there.
+- Organization creation with its owner membership uses a MongoDB transaction when the deployment
+  supports one (Atlas replica sets do). On a standalone deployment it attempts a compensating
+  delete instead; that cleanup is best-effort and may itself fail, in which case the original error
+  is preserved, the cleanup failure is reported, and an ownerless organization could remain.
+  Atomicity is not claimed there.
+- Tests use mocked Mongoose models and Better Auth's in-memory adapter. No live Atlas verification is
+  claimed. The concurrency regression test models MongoDB's documented write-conflict and
+  `TransientTransactionError` retry contract; it does not prove real server-side concurrency safety.
 
 ## Health endpoint
 
@@ -338,6 +471,11 @@ Authentication coverage includes sign-up, invalid/duplicate sign-up, sign-in suc
 email-enumeration resistance, cookie attributes, session retrieval, the protected `/api/v1/auth/me`
 route, sign-out invalidation, mocked session-lookup failures, and CORS allowed/disallowed origins.
 
+Organization and service coverage includes schema indexes/required fields/defaults, organization
+creation with automatic owner membership, list isolation, owner/admin/member permissions, `401`/`403`
+access, cross-organization service denial, duplicate slugs, invalid IDs and payloads, last-owner and
+owner-removal safeguards, and rejection of mass-assigned protected fields.
+
 ## Logging and shutdown
 
 The logger supports `debug`, `info`, `warn`, and `error`, adds ISO timestamps, uses readable output in
@@ -351,7 +489,7 @@ without retrying the shutdown. A timeout forces exit if shutdown hangs.
 
 ## Scope notes
 
-Structure 01 intentionally excludes social/OAuth providers, email verification and password reset
-delivery, frontend work, users/organizations beyond Better Auth's core tables, service registration,
-telemetry ingestion, business schemas, queues/workers, incident detection, alerts, and OpenAI
-integration.
+Structures 01–03 intentionally exclude social/OAuth providers, email verification and password reset
+delivery, frontend work, organization invitations or ownership transfer, service ingestion
+credentials, telemetry ingestion, queues/workers, monitoring checks, incident detection, alerts,
+billing, and OpenAI integration. Better Auth still owns authentication and its core user tables.

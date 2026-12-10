@@ -42,6 +42,8 @@ const envSchema = z
       32,
       'BETTER_AUTH_SECRET must be at least 32 characters long',
     ),
+    // Optional: only used by the Better Auth Infrastructure dashboard plugin.
+    BETTER_AUTH_API_KEY: optionalString,
     // Optional: only future AI features need this, so startup must not require a real key.
     OPENAI_API_KEY: optionalString,
     FRONTEND_URL: z.url('FRONTEND_URL must be a valid URL'),

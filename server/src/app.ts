@@ -50,8 +50,33 @@ const corsOptions: CorsOptions = {
 app.use(cors(corsOptions));
 app.use(requestLogger);
 
+/**
+ * Proxies (for example a tunnel in front of ngrok) can append to
+ * `X-Forwarded-Proto`, producing values like `https, https`. Better Auth's Node
+ * adapter uses that header verbatim to build the request URL, so an unnormalized
+ * value yields `https, https://...` and crashes URL parsing. Keep only the first
+ * scheme, or drop the header when it is not a valid scheme.
+ */
+const normalizeForwardedProto: RequestHandler = (req, _res, next) => {
+  const raw = req.headers['x-forwarded-proto'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+
+  if (value) {
+    const first = value.split(',')[0]?.trim().toLowerCase();
+
+    if (first === 'http' || first === 'https') {
+      req.headers['x-forwarded-proto'] = first;
+    } else {
+      delete req.headers['x-forwarded-proto'];
+    }
+  }
+
+  next();
+};
+
 // Better Auth must be mounted before JSON body parsing; its handler reads the
 // raw request stream. Express 5 uses named wildcard syntax.
+app.use(normalizeForwardedProto);
 app.all('/api/auth/*splat', toNodeHandler(auth));
 
 app.use(express.json({ limit: '1mb' }));

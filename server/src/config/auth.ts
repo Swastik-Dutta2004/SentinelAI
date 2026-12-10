@@ -1,3 +1,4 @@
+import { dash } from '@better-auth/infra';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
@@ -34,6 +35,14 @@ const database: BetterAuthOptions['database'] =
  */
 const useSecureCookies = env.BETTER_AUTH_URL.startsWith('https://');
 
+/**
+ * Better Auth Infrastructure dashboard plugin. It exposes the `/dash/*` APIs
+ * the dashboard uses to verify connectivity, and reads `BETTER_AUTH_API_KEY`.
+ * It is registered in non-test environments only so the test suite stays
+ * hermetic and never calls the hosted dashboard API.
+ */
+const plugins = env.NODE_ENV === 'test' ? [] : [dash({ apiKey: env.BETTER_AUTH_API_KEY })];
+
 export const auth = betterAuth({
   baseURL: env.BETTER_AUTH_URL,
   basePath: '/api/auth',
@@ -47,6 +56,7 @@ export const auth = betterAuth({
     updateAge: 60 * 60 * 24,
   },
   trustedOrigins: [env.FRONTEND_URL],
+  plugins,
   advanced: {
     useSecureCookies,
   },

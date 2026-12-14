@@ -2,6 +2,8 @@ import { Types, type Schema } from 'mongoose';
 import { Organization } from '../src/models/organization.model.js';
 import { OrganizationMembership } from '../src/models/organization-membership.model.js';
 import { Service } from '../src/models/service.model.js';
+import { TelemetryEvent } from '../src/models/telemetry-event.model.js';
+import { IngestionCredential } from '../src/models/ingestion-credential.model.js';
 import { slugify } from '../src/utils/slug.js';
 import { HttpError } from '../src/utils/http-error.js';
 
@@ -90,6 +92,65 @@ describe('service model', () => {
 
     expect(service.environment).toBe('production');
     expect(service.isActive).toBe(true);
+  });
+});
+
+describe('telemetry event model', () => {
+  it('enforces service-scoped eventId uniqueness with a compound unique index', () => {
+    expect(isUniqueIndex(TelemetryEvent.schema, { serviceId: 1, eventId: 1 })).toBe(true);
+  });
+
+  it('requires server-controlled scope and core event fields', async () => {
+    const event = new TelemetryEvent({});
+
+    await expect(event.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({
+        organizationId: expect.anything(),
+        serviceId: expect.anything(),
+        eventId: expect.anything(),
+        type: expect.anything(),
+        timestamp: expect.anything(),
+        receivedAt: expect.anything(),
+      }),
+    });
+  });
+
+  it('accepts only the supported event types', async () => {
+    const base = {
+      organizationId: new Types.ObjectId(),
+      serviceId: new Types.ObjectId(),
+      eventId: 'evt-1',
+      timestamp: new Date(),
+      receivedAt: new Date(),
+    };
+
+    const invalid = new TelemetryEvent({ ...base, type: 'trace' });
+    await expect(invalid.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({ type: expect.anything() }),
+    });
+
+    const valid = new TelemetryEvent({ ...base, type: 'log', message: 'hello' });
+    await expect(valid.validate()).resolves.toBeUndefined();
+  });
+});
+
+describe('ingestion credential model', () => {
+  it('stores a unique hash for deterministic lookup', () => {
+    expect(isUniqueIndex(IngestionCredential.schema, { keyHash: 1 })).toBe(true);
+  });
+
+  it('requires the owning scope and credential metadata', async () => {
+    const credential = new IngestionCredential({});
+
+    await expect(credential.validate()).rejects.toMatchObject({
+      errors: expect.objectContaining({
+        organizationId: expect.anything(),
+        serviceId: expect.anything(),
+        keyPrefix: expect.anything(),
+        keyHash: expect.anything(),
+        createdByUserId: expect.anything(),
+      }),
+    });
   });
 });
 

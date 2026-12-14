@@ -20,6 +20,8 @@ import {
   serviceParamSchema,
   updateServiceSchema,
 } from '../validation/service.validation.js';
+import { ingestionCredentialRouter } from './ingestion-credential.routes.js';
+import { telemetryReadRouter } from './telemetry.routes.js';
 
 /**
  * Nested under `/api/v1/organizations/:organizationId/services`. `mergeParams`
@@ -27,6 +29,9 @@ import {
  * middleware before any handler runs.
  */
 export const serviceRouter = Router({ mergeParams: true });
+
+serviceRouter.use('/:serviceId/credentials', ingestionCredentialRouter);
+serviceRouter.use('/:serviceId/telemetry', telemetryReadRouter);
 
 serviceRouter.post(
   '/',

@@ -4,10 +4,10 @@ SentinelAI is an AI-powered API observability and incident intelligence platform
 APIs, collect telemetry, detect incidents, and use an LLM to analyze errors and suggest possible root
 causes.
 
-This repository contains the backend foundation (Structures 01–03): core email/password
-authentication powered by Better Auth, plus organizations, memberships, and monitored-service
-management. Telemetry ingestion, incidents, queues/workers, and AI features are intentionally not
-implemented yet.
+This repository contains the backend foundation (Structures 01–04): core email/password
+authentication powered by Better Auth, organizations, memberships, monitored-service management, and
+synchronous telemetry ingestion with service-scoped ingestion credentials. Incidents, queues/workers,
+and AI features are intentionally not implemented yet.
 
 ## Backend structure
 
@@ -21,30 +21,40 @@ server/
 │   │   └── redis.ts            # ioredis connection, status, disconnect
 │   ├── middleware/
 │   │   ├── auth.middleware.ts          # requireAuth session guard
+│   │   ├── ingestion-auth.middleware.ts # service ingestion credential guard
 │   │   ├── organization.middleware.ts  # membership + role authorization
 │   │   ├── error.middleware.ts         # centralized JSON error responses
 │   │   └── not-found.middleware.ts     # consistent 404 responses
 │   ├── models/
 │   │   ├── organization.model.ts           # Organization + unique slug index
 │   │   ├── organization-membership.model.ts # user ↔ organization roles
-│   │   └── service.model.ts                # Service + per-org unique slug index
+│   │   ├── service.model.ts                # Service + per-org unique slug index
+│   │   ├── ingestion-credential.model.ts   # hashed service ingestion credentials
+│   │   └── telemetry-event.model.ts        # telemetry events + idempotency index
 │   ├── routes/
 │   │   ├── auth.routes.ts      # GET /api/v1/auth/me (protected)
 │   │   ├── health.routes.ts    # GET /api/v1/health
 │   │   ├── organization.routes.ts # organization + membership endpoints
-│   │   └── service.routes.ts      # nested service endpoints
+│   │   ├── service.routes.ts      # nested service endpoints
+│   │   ├── ingestion-credential.routes.ts # service credential management
+│   │   └── telemetry.routes.ts    # ingestion + member telemetry read
 │   ├── services/
 │   │   ├── organization.service.ts # organization/membership data access
-│   │   └── service.service.ts      # organization-scoped service data access
+│   │   ├── service.service.ts      # organization-scoped service data access
+│   │   ├── ingestion-credential.service.ts # credential lifecycle + verification
+│   │   └── telemetry-ingestion.service.ts  # validation-aware event persistence
 │   ├── validation/
 │   │   ├── organization.validation.ts # Zod schemas for organization input
-│   │   └── service.validation.ts      # Zod schemas for service input
+│   │   ├── service.validation.ts      # Zod schemas for service input
+│   │   └── telemetry.validation.ts    # strict telemetry-event contract
 │   ├── types/
 │   │   ├── auth.ts             # minimal AuthUser/AuthSession/AuthContext
 │   │   ├── organization.ts     # organization/membership/service view types
+│   │   ├── telemetry.ts        # telemetry + credential safe view types
 │   │   └── express.d.ts        # Express Request.auth/.organization augmentation
 │   ├── utils/
 │   │   ├── http-error.ts       # safe client-facing error type
+│   │   ├── ingestion-credential.ts # CSPRNG credential generation + hashing
 │   │   ├── logger.ts           # centralized, secret-redacting logger
 │   │   ├── mongo-error.ts      # duplicate-key/transaction detection
 │   │   ├── slug.ts             # server-side slug normalization
@@ -61,7 +71,11 @@ server/
 │   ├── organization.service.test.ts # scoping, role safeguards, duplicate keys
 │   ├── organizations.routes.test.ts # organization/membership authorization
 │   ├── service.service.test.ts      # service scoping and conflict handling
-│   └── services.routes.test.ts      # service authorization and validation
+│   ├── services.routes.test.ts      # service authorization and validation
+│   ├── ingestion-credential.service.test.ts # credential lifecycle + auth
+│   ├── telemetry-ingestion.service.test.ts  # idempotency + persistence
+│   ├── telemetry.routes.test.ts             # credential-management routes
+│   └── telemetry.ingestion.routes.test.ts   # ingestion + read routes
 ├── .env.example
 ├── .gitignore
 ├── .prettierrc
@@ -363,9 +377,9 @@ curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations/<organ
 
 - There is no add-member, invitation, or ownership-transfer endpoint in this structure, so
   `admin`/`member` memberships are created only by direct database data or a later structure.
-- Service ingestion credentials/API keys are **not** implemented. No agreed credential design exists
-  yet, so they are deferred to a later telemetry-ingestion structure. The `Service` model stores no
-  secrets.
+- Ingestion credentials, telemetry ingestion, and telemetry reads are implemented in Structure 04 and
+  documented below. No live MongoDB/Atlas verification is claimed for them; see the Structure 04
+  limitations.
 - Last-owner demotion protection is transactional only when the MongoDB deployment supports
   transactions (for example an Atlas replica set). On a standalone deployment there are no
   transactions or transaction retries, so concurrent owner demotions are **not** guaranteed to be
@@ -379,6 +393,198 @@ curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations/<organ
 - Tests use mocked Mongoose models and Better Auth's in-memory adapter. No live Atlas verification is
   claimed. The concurrency regression test models MongoDB's documented write-conflict and
   `TransientTransactionError` retry contract; it does not prove real server-side concurrency safety.
+
+## Telemetry ingestion (Structure 04)
+
+Structure 04 adds synchronous telemetry ingestion and a bounded member read endpoint. It does not add
+queues, workers, aggregation, incidents, alerts, or AI analysis. Every stored record is scoped by both
+`organizationId` and `serviceId`, and both values are derived from the verified ingestion credential,
+never from the request body.
+
+### Models
+
+| Model                 | Collection              | Key rules                                                                                                                                                                                            |
+| --------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IngestionCredential` | `ingestion_credentials` | `organizationId`, `serviceId`, non-secret `keyPrefix`, SHA-256 `keyHash` (unique), `createdByUserId`, `revokedAt`; timestamps.                                                                       |
+| `TelemetryEvent`      | `telemetry_events`      | `organizationId`, `serviceId`, `eventId`, `type` (`log` \| `metric`), `timestamp`, `name`, `message`, `level`, `value`, `unit`, bounded `attributes`, server-assigned `receivedAt`, `schemaVersion`. |
+
+Indexes:
+
+- `telemetry_events` unique `{ serviceId, eventId }` — idempotency scoped to a single service.
+- `telemetry_events` `{ organizationId, serviceId, receivedAt: -1, _id: -1 }` — recent-events reads with a
+  stable tie-break.
+- `ingestion_credentials` unique `{ keyHash }` — deterministic credential lookup.
+- `ingestion_credentials` `{ organizationId, serviceId, createdAt: -1 }` — safe metadata listing.
+
+### Ingestion credentials
+
+- Generated with Node's CSPRNG (`crypto.randomBytes`): `sk_sai_<16-hex-id>_<48-hex-secret>` (72 chars,
+  192 bits of secret entropy).
+- The raw credential is returned **only** in the creation response. Only its SHA-256 hash is persisted;
+  the stored `keyPrefix` is non-secret and is used for operator identification.
+- `keyHash` is never returned by any endpoint. Credentials are matched by hash lookup and then verified
+  with a constant-time comparison.
+- Revocation sets `revokedAt`; revoked credentials are rejected by ingestion immediately.
+- Only organization `owner`/`admin` members may create, list, or revoke credentials. Every operation
+  verifies that the service belongs to the authorized organization.
+
+| Method   | Path                                                                                  | Access       |
+| -------- | ------------------------------------------------------------------------------------- | ------------ |
+| `POST`   | `/api/v1/organizations/:organizationId/services/:serviceId/credentials`               | Owner, admin |
+| `GET`    | `/api/v1/organizations/:organizationId/services/:serviceId/credentials`               | Owner, admin |
+| `DELETE` | `/api/v1/organizations/:organizationId/services/:serviceId/credentials/:credentialId` | Owner, admin |
+
+Creation returns `201`:
+
+```json
+{
+  "credential": {
+    "id": "…",
+    "organizationId": "…",
+    "serviceId": "…",
+    "keyPrefix": "sk_sai_1a2b3c4d5e6f7a8b",
+    "createdByUserId": "…",
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "revokedAt": null,
+    "secret": "sk_sai_1a2b3c4d5e6f7a8b_…"
+  }
+}
+```
+
+List/revoke responses return the same metadata **without** `secret` or `keyHash`.
+
+### Event contract
+
+`POST /api/ingest/v1/services/:serviceId/events` with header
+`x-sentinel-ingest-key: sk_sai_…`. The credential is read only from that header (never the URL or query
+string), and the `:serviceId` in the path must match the credential's service (hex IDs are compared
+case-insensitively).
+
+```json
+{
+  "events": [
+    {
+      "eventId": "evt-1",
+      "type": "log",
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "name": "checkout",
+      "message": "request failed",
+      "level": "error",
+      "attributes": { "route": "/checkout", "status": 500 }
+    },
+    {
+      "eventId": "evt-2",
+      "type": "metric",
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "name": "latency_ms",
+      "value": 42.5,
+      "unit": "ms"
+    }
+  ]
+}
+```
+
+Accepted response (`202`):
+
+```json
+{ "status": "accepted", "accepted": 2, "rejected": 0 }
+```
+
+Field rules:
+
+- `eventId`: 1–128 chars matching `[A-Za-z0-9._:-]`, unique per service.
+- `type`: `log` or `metric` only.
+- `timestamp`: ISO 8601 with timezone; rejected if more than 5 minutes in the future or older than 30
+  days.
+- `name`: 1–128 chars. Required for metrics; for logs, `message` or `name` is required.
+- `message`: 1–4000 chars (logs only).
+- `level`: `debug`, `info`, `warn`, or `error` (logs only).
+- `value`: required finite number for metrics (`NaN`/`Infinity` rejected).
+- `unit`: optional 1–32 chars (metrics only).
+- `attributes`: optional flat object, at most 20 keys, keys 1–64 chars, values string (≤512 chars),
+  finite numbers, or booleans. Nested objects/arrays are rejected.
+- Unknown fields — including client-supplied `organizationId`, `serviceId`, `receivedAt`, `id`, or
+  `schemaVersion` — are rejected by the strict schema.
+
+Limits: request bodies are capped at **1 MB** (`express.json`), and each batch must contain
+**1–100 events**. `organizationId`, `serviceId`, `receivedAt`, and `schemaVersion` are always
+server-assigned.
+
+### Duplicate and retry behavior
+
+`eventId` is the idempotency key, unique per service. On deployments with transaction support the
+batch contract is **all-or-nothing** (the standalone fallback below is best-effort):
+
+- In-batch duplicate `eventId` values reject the whole batch with `409 CONFLICT` before any write.
+- If any submitted `eventId` already exists for the service, the whole batch is rejected with
+  `409 CONFLICT` and nothing is written.
+- The same `eventId` may be used by a different service without collision.
+- Only duplicate-key errors on the `{ serviceId, eventId }` index are mapped to `409`; unrelated
+  duplicate-key errors and other database failures propagate (no false success).
+- On replica sets the insert runs in a transaction. On standalone MongoDB the events are inserted
+  sequentially by a best-effort fallback, and partial inserts from this attempt are compensated by
+  deleting the exact inserted IDs. This is not transaction-level atomicity: if compensation fails or
+  the process stops mid-batch, partial records may remain, and the API returns a generic `500` rather
+  than a duplicate `409`.
+
+### Member telemetry read
+
+`GET /api/v1/organizations/:organizationId/services/:serviceId/telemetry?limit=50&offset=0`
+
+- Requires a Better Auth session and organization membership (any role).
+- Verifies the service belongs to the organization; cross-organization service IDs return `404`.
+- `limit` 1–100 (default 50), `offset` default 0; queries are scoped by both `organizationId` and
+  `serviceId`.
+- Ordered by `receivedAt` descending with `_id` as a stable tie-break.
+- Returns only public telemetry fields; credential hashes/secrets are never included.
+
+```json
+{
+  "events": [
+    {
+      "id": "…",
+      "organizationId": "…",
+      "serviceId": "…",
+      "eventId": "evt-1",
+      "type": "log",
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "name": "checkout",
+      "message": "request failed",
+      "level": "error",
+      "value": null,
+      "unit": null,
+      "attributes": { "route": "/checkout" },
+      "receivedAt": "2026-01-01T12:00:01.000Z",
+      "schemaVersion": 1
+    }
+  ]
+}
+```
+
+### Example
+
+```bash
+# Create a credential (owner/admin session cookie required)
+curl -i -b cookies.txt -X POST \
+  http://localhost:5000/api/v1/organizations/<organizationId>/services/<serviceId>/credentials
+
+# Ingest a batch using the returned secret
+curl -i -X POST http://localhost:5000/api/ingest/v1/services/<serviceId>/events \
+  -H "Content-Type: application/json" \
+  -H "x-sentinel-ingest-key: sk_sai_…" \
+  -d '{"events":[{"eventId":"evt-1","type":"metric","timestamp":"2026-01-01T12:00:00.000Z","name":"latency_ms","value":42.5,"unit":"ms"}]}'
+```
+
+### Structure 04 limitations
+
+- Tests use mocked Mongoose models and Better Auth's in-memory adapter. No live MongoDB/Atlas or
+  replica-set verification is claimed, and transaction behavior is exercised via mocks only.
+- SHA-256 is used for credential hashing. This is safe for high-entropy CSPRNG secrets; there is no
+  per-credential salt because lookup is deliberately deterministic by hash.
+- There is no credential rotation, expiration, or automatic cleanup. Revocation is manual.
+- There is no telemetry retention, aggregation, filtering, search, or pagination cursor. Reads are a
+  simple bounded recent-events list.
+- Ingestion is synchronous; queue/worker processing is deferred to a later structure.
 
 ## Health endpoint
 
@@ -476,6 +682,12 @@ creation with automatic owner membership, list isolation, owner/admin/member per
 access, cross-organization service denial, duplicate slugs, invalid IDs and payloads, last-owner and
 owner-removal safeguards, and rejection of mass-assigned protected fields.
 
+Telemetry coverage includes credential generation/hashing/revocation and safe metadata, credential
+authentication rejection paths, allowed owner/admin management versus member denial, strict event
+validation (types, timestamps, finite metrics, bounds, unknown/client-controlled fields), server-derived
+scope and `receivedAt`, service-scoped idempotency and duplicate-key handling, database-failure
+propagation, oversized-body rejection, and member-only scoped telemetry reads.
+
 ## Logging and shutdown
 
 The logger supports `debug`, `info`, `warn`, and `error`, adds ISO timestamps, uses readable output in
@@ -489,7 +701,7 @@ without retrying the shutdown. A timeout forces exit if shutdown hangs.
 
 ## Scope notes
 
-Structures 01–03 intentionally exclude social/OAuth providers, email verification and password reset
-delivery, frontend work, organization invitations or ownership transfer, service ingestion
-credentials, telemetry ingestion, queues/workers, monitoring checks, incident detection, alerts,
-billing, and OpenAI integration. Better Auth still owns authentication and its core user tables.
+Structures 01–04 intentionally exclude social/OAuth providers, email verification and password reset
+delivery, frontend work, organization invitations or ownership transfer, service credential rotation,
+queue/worker processing, telemetry aggregation or retention jobs, monitoring checks, incident detection,
+alerts, billing, and OpenAI integration. Better Auth still owns authentication and its core user tables.

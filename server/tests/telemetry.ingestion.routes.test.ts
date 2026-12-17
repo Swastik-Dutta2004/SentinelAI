@@ -16,7 +16,7 @@ const getOrganizationByIdMock = jest.fn();
 const getMembershipForUserMock = jest.fn();
 
 const authenticateIngestionCredentialMock = jest.fn();
-const ingestTelemetryEventsMock = jest.fn();
+const enqueueTelemetryBatchMock = jest.fn();
 const listTelemetryEventsMock = jest.fn();
 
 jest.unstable_mockModule('../src/config/auth.js', () => ({
@@ -31,117 +31,110 @@ jest.unstable_mockModule('../src/services/organization.service.js', () => ({
   getMembershipForUser: getMembershipForUserMock,
   updateOrganization: jest.fn(),
   deleteOrganization: jest.fn(),
-  listMemberships: jest.fn(),
-  updateMembershipRole: jest.fn(),
-  deleteMembership: jest.fn(),
-}));
-
-jest.unstable_mockModule('../src/services/service.service.js', () => ({
-  createService: jest.fn(),
-  listServices: jest.fn(),
-  getService: jest.fn(),
-  updateService: jest.fn(),
-  deactivateService: jest.fn(),
 }));
 
 jest.unstable_mockModule('../src/services/ingestion-credential.service.js', () => ({
+  authenticateIngestionCredential: authenticateIngestionCredentialMock,
   createIngestionCredential: jest.fn(),
   listIngestionCredentials: jest.fn(),
   revokeIngestionCredential: jest.fn(),
-  authenticateIngestionCredential: authenticateIngestionCredentialMock,
+}));
+
+jest.unstable_mockModule('../src/services/telemetry-ingestion-queue.service.js', () => ({
+  enqueueTelemetryBatch: enqueueTelemetryBatchMock,
 }));
 
 jest.unstable_mockModule('../src/services/telemetry-ingestion.service.js', () => ({
-  ingestTelemetryEvents: ingestTelemetryEventsMock,
+  ingestTelemetryEvents: jest.fn(),
+  assertServiceAcceptsIngestion: jest.fn(),
   listTelemetryEvents: listTelemetryEventsMock,
 }));
 
-const { organizationRouter } = await import('../src/routes/organization.routes.js');
-const { ingestionRouter } = await import('../src/routes/telemetry.routes.js');
-const { notFoundHandler } = await import('../src/middleware/not-found.middleware.js');
 const { errorHandler } = await import('../src/middleware/error.middleware.js');
+const { notFoundHandler } = await import('../src/middleware/not-found.middleware.js');
+const { ingestionRouter, telemetryReadRouter } = await import('../src/routes/telemetry.routes.js');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
-app.use('/api/v1/organizations', organizationRouter);
 app.use('/api/ingest', ingestionRouter);
+app.use('/api/v1/organizations/:organizationId/services/:serviceId/telemetry', telemetryReadRouter);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// Mirrors production body-size enforcement with a small limit so the 413 path
-// can be exercised without generating a multi-megabyte test payload.
 const limitedBodyApp = express();
 limitedBodyApp.use(express.json({ limit: '1kb' }));
 limitedBodyApp.use('/api/ingest', ingestionRouter);
 limitedBodyApp.use(notFoundHandler);
 limitedBodyApp.use(errorHandler);
 
-const makeSession = (userId: string) => ({
-  user: {
-    id: userId,
-    name: `User ${userId}`,
-    email: `${userId}@example.com`,
-    emailVerified: true,
-    image: null,
-    createdAt: new Date('2026-01-01T00:00:00.000Z'),
-    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
-  },
-  session: {
-    id: `session-${userId}`,
-    token: 'never-exposed-session-token',
-    userId,
-    expiresAt: new Date('2026-01-08T00:00:00.000Z'),
-    createdAt: new Date('2026-01-01T00:00:00.000Z'),
-    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
-    ipAddress: '127.0.0.1',
-    userAgent: 'jest',
-  },
-});
-
-const organization = (): OrganizationView => ({
+const buildOrganization = (overrides: Partial<OrganizationView> = {}): OrganizationView => ({
   id: ORG_ID,
   name: 'Acme',
   slug: 'acme',
+  createdByUserId: 'user-1',
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides,
 });
 
-const membership = (role: MembershipRole = 'member'): MembershipView => ({
+const buildMembership = (
+  organizationId: string,
+  role: MembershipRole,
+  overrides: Partial<MembershipView> = {},
+): MembershipView => ({
   id: MEMBERSHIP_ID,
-  organizationId: ORG_ID,
+  organizationId,
   userId: 'user-1',
   role,
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides,
 });
 
-const asUser = (test: request.Test, userId = 'user-1'): request.Test =>
-  test.set('x-test-user-id', userId);
-
-const validKey = 'sk_sai_' + 'a'.repeat(16) + '_' + 'b'.repeat(48);
-const nowIso = () => new Date().toISOString();
-const ingestPath = (serviceId = SERVICE_ID) => `/api/ingest/v1/services/${serviceId}/events`;
+const asUser = (requestBuilder: request.Test, userId = 'user-1'): request.Test =>
+  requestBuilder.set('x-test-user-id', userId);
 
 beforeEach(() => {
   jest.clearAllMocks();
 
   getSessionMock.mockImplementation(async ({ headers }) => {
     const userId = headers.get('x-test-user-id');
-    return userId ? makeSession(userId) : null;
+    if (!userId) return null;
+    return {
+      session: {
+        id: `session-${userId}`,
+        userId,
+        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      },
+      user: {
+        id: userId,
+        email: `${userId}@example.com`,
+        name: 'Test User',
+        emailVerified: true,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    };
   });
-  getOrganizationByIdMock.mockResolvedValue(organization());
-  getMembershipForUserMock.mockResolvedValue(membership('member'));
+
+  getOrganizationByIdMock.mockResolvedValue(buildOrganization());
+  getMembershipForUserMock.mockResolvedValue(buildMembership(ORG_ID, 'OWNER'));
 
   authenticateIngestionCredentialMock.mockResolvedValue({
     credentialId: CRED_ID,
     organizationId: ORG_ID,
     serviceId: SERVICE_ID,
   });
-  ingestTelemetryEventsMock.mockResolvedValue({ accepted: 1, rejected: 0 });
+
+  enqueueTelemetryBatchMock.mockResolvedValue({ accepted: 1, rejected: 0 });
   listTelemetryEventsMock.mockResolvedValue([]);
 });
 
-describe('ingestion authentication', () => {
+const ingestPath = (serviceId = SERVICE_ID) => `/api/ingest/v1/services/${serviceId}/events`;
+const validKey = `sk_sai_${'a'.repeat(16)}_${'b'.repeat(48)}`;
+const nowIso = () => new Date().toISOString();
+
+describe('ingestion auth', () => {
   it('rejects missing credential header', async () => {
     authenticateIngestionCredentialMock.mockRejectedValue(
       Object.assign(new Error('Ingestion credential is required'), {
@@ -156,6 +149,7 @@ describe('ingestion authentication', () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('UNAUTHORIZED');
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects malformed credential header', async () => {
@@ -172,6 +166,7 @@ describe('ingestion authentication', () => {
       .send({ events: [{ eventId: 'e1', type: 'log', timestamp: nowIso(), message: 'hi' }] });
 
     expect(response.status).toBe(401);
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects unknown credential', async () => {
@@ -189,6 +184,7 @@ describe('ingestion authentication', () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error.message).toBe('Invalid ingestion credential');
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects revoked credential', async () => {
@@ -209,7 +205,7 @@ describe('ingestion authentication', () => {
   });
 
   it('rejects credential for inactive service', async () => {
-    ingestTelemetryEventsMock.mockRejectedValue(
+    enqueueTelemetryBatchMock.mockRejectedValue(
       Object.assign(new Error('Service is inactive'), { statusCode: 409, code: 'CONFLICT' }),
     );
 
@@ -235,7 +231,7 @@ describe('ingestion authentication', () => {
 
     expect(response.status).toBe(403);
     expect(response.body.error.message).toBe('Ingestion credential is not valid for this service');
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('does not leak cross-tenant or secret info in errors', async () => {
@@ -265,7 +261,7 @@ describe('ingestion payload validation', () => {
       .set('x-sentinel-ingest-key', key)
       .send(body as object);
 
-  it('accepts a valid log event', async () => {
+  it('accepts a valid log event (enqueues, does not persist synchronously)', async () => {
     const response = await post({
       events: [
         { eventId: 'log-1', type: 'log', timestamp: nowIso(), message: 'hello', level: 'info' },
@@ -274,7 +270,7 @@ describe('ingestion payload validation', () => {
 
     expect(response.status).toBe(202);
     expect(response.body).toMatchObject({ status: 'accepted', accepted: 1, rejected: 0 });
-    expect(ingestTelemetryEventsMock).toHaveBeenCalledWith(ORG_ID, SERVICE_ID, [
+    expect(enqueueTelemetryBatchMock).toHaveBeenCalledWith(ORG_ID, SERVICE_ID, [
       expect.objectContaining({ eventId: 'log-1', type: 'log', message: 'hello', level: 'info' }),
     ]);
   });
@@ -294,13 +290,13 @@ describe('ingestion payload validation', () => {
     });
 
     expect(response.status).toBe(202);
-    expect(ingestTelemetryEventsMock).toHaveBeenCalledWith(ORG_ID, SERVICE_ID, [
+    expect(enqueueTelemetryBatchMock).toHaveBeenCalledWith(ORG_ID, SERVICE_ID, [
       expect.objectContaining({ type: 'metric', name: 'latency_ms', value: 42.5, unit: 'ms' }),
     ]);
   });
 
   it('accepts a mixed batch', async () => {
-    ingestTelemetryEventsMock.mockResolvedValue({ accepted: 2, rejected: 0 });
+    enqueueTelemetryBatchMock.mockResolvedValue({ accepted: 2, rejected: 0 });
     const response = await post({
       events: [
         { eventId: 'l1', type: 'log', timestamp: nowIso(), message: 'a' },
@@ -315,7 +311,7 @@ describe('ingestion payload validation', () => {
   it('rejects empty batch', async () => {
     const response = await post({ events: [] });
     expect(response.status).toBe(400);
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects batch above max size', async () => {
@@ -327,7 +323,7 @@ describe('ingestion payload validation', () => {
     }));
     const response = await post({ events });
     expect(response.status).toBe(400);
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects unknown event type', async () => {
@@ -462,7 +458,7 @@ describe('ingestion payload validation', () => {
 
     expect(response.status).toBe(413);
     expect(response.body.error.code).toBe('PAYLOAD_TOO_LARGE');
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('rejects excessive attributes', async () => {
@@ -504,10 +500,10 @@ describe('ingestion payload validation', () => {
       ],
     });
     expect(response.status).toBe(400);
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
-  it('all-or-nothing: one invalid event rejects the whole batch (no write call)', async () => {
+  it('all-or-nothing validation: one invalid event rejects the whole batch (no enqueue)', async () => {
     const response = await post({
       events: [
         { eventId: 'ok-1', type: 'log', timestamp: nowIso(), message: 'ok' },
@@ -515,7 +511,7 @@ describe('ingestion payload validation', () => {
       ],
     });
     expect(response.status).toBe(400);
-    expect(ingestTelemetryEventsMock).not.toHaveBeenCalled();
+    expect(enqueueTelemetryBatchMock).not.toHaveBeenCalled();
   });
 
   it('does not accept organizationId in top-level body', async () => {
@@ -524,6 +520,26 @@ describe('ingestion payload validation', () => {
       events: [{ eventId: 'e1', type: 'log', timestamp: nowIso(), message: 'hi' }],
     });
     expect(response.status).toBe(400);
+  });
+
+  it('returns 503 when queue submission fails and does not claim acceptance', async () => {
+    enqueueTelemetryBatchMock.mockRejectedValue(
+      Object.assign(new Error('Telemetry ingestion is temporarily unavailable'), {
+        statusCode: 503,
+        code: 'SERVICE_UNAVAILABLE',
+      }),
+    );
+
+    const response = await post({
+      events: [{ eventId: 'e1', type: 'log', timestamp: nowIso(), message: 'hi' }],
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe('SERVICE_UNAVAILABLE');
+    // 5xx responses use a generic message (no internal/Redis details).
+    expect(response.body.error.message).toBe('Internal server error');
+    expect(JSON.stringify(response.body)).not.toContain('Redis');
+    expect(JSON.stringify(response.body)).not.toContain('connection');
   });
 });
 
@@ -583,6 +599,7 @@ describe('telemetry read endpoint', () => {
 
     expect(response.status).toBe(404);
     expect(response.body.error.code).toBe('NOT_FOUND');
+    expect(response.body.error.message).toBe('Service not found');
   });
 
   it('rejects invalid pagination', async () => {

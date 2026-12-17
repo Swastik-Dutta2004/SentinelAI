@@ -16,7 +16,9 @@
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js"
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "worker:telemetry": "tsx src/workers/telemetry-ingestion.worker.runtime.ts",
+    "worker:telemetry:prod": "node dist/workers/telemetry-ingestion.worker.runtime.js"
   },
   "dependencies": {
     "@better-auth/infra": "^0.4.35",

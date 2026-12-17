@@ -8,10 +8,8 @@ import {
   getIngestionContext,
   requireIngestionCredential,
 } from '../middleware/ingestion-auth.middleware.js';
-import {
-  ingestTelemetryEvents,
-  listTelemetryEvents,
-} from '../services/telemetry-ingestion.service.js';
+import { enqueueTelemetryBatch } from '../services/telemetry-ingestion-queue.service.js';
+import { listTelemetryEvents } from '../services/telemetry-ingestion.service.js';
 import { HttpError } from '../utils/http-error.js';
 import { parseRequest } from '../utils/validation.js';
 import { listQuerySchema } from '../validation/organization.validation.js';
@@ -27,6 +25,9 @@ export const ingestionRouter = Router();
  * Credential-authenticated ingestion endpoint. The credential (not the route
  * alone) determines the owning organization/service; the :serviceId in the path
  * must match the credential to prevent cross-service misuse.
+ *
+ * Structure 05: the batch is validated and enqueued for asynchronous persistence.
+ * HTTP 202 means accepted into the queue, not that MongoDB persistence finished.
  */
 ingestionRouter.post(
   '/v1/services/:serviceId/events',
@@ -46,7 +47,7 @@ ingestionRouter.post(
       }
 
       const body = parseRequest(ingestTelemetrySchema, req.body, 'body');
-      const result = await ingestTelemetryEvents(
+      const result = await enqueueTelemetryBatch(
         context.organizationId,
         context.serviceId,
         body.events,

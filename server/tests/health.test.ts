@@ -19,6 +19,7 @@ jest.unstable_mockModule('../src/config/redis.js', () => ({
   connectRedis: connectRedisMock,
   disconnectRedis: jest.fn(),
   getRedisStatus: redisStatus,
+  getRedisClient: jest.fn(() => ({ on: jest.fn() })),
 }));
 
 const { app } = await import('../src/app.js');

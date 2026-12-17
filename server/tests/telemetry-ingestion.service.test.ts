@@ -151,15 +151,28 @@ describe('ingestTelemetryEvents', () => {
     expect(telemetryInsertManyMock).not.toHaveBeenCalled();
   });
 
-  it('rejects when an eventId already exists for the service', async () => {
+  it('rejects when an eventId already exists for the service (mixed/overlapping batch)', async () => {
     telemetryFindMock.mockReturnValue(selectLimitLean([{ eventId: 'e1' }]));
 
     await expect(
-      ingestTelemetryEvents(ORG_ID, SERVICE_ID, [metricEvent('e1')]),
+      ingestTelemetryEvents(ORG_ID, SERVICE_ID, [metricEvent('e1'), metricEvent('e2')]),
     ).rejects.toMatchObject({
       statusCode: 409,
       code: 'CONFLICT',
+      message: 'One or more eventId values already exist for this service',
     });
+    expect(telemetryInsertManyMock).not.toHaveBeenCalled();
+  });
+
+  it('treats a fully already-persisted batch as an idempotent no-op (worker retry after ack loss)', async () => {
+    // Both events already exist; this represents a retry after persistence succeeded
+    // but BullMQ did not acknowledge completion.
+    telemetryFindMock.mockReturnValue(selectLimitLean([{ eventId: 'e1' }, { eventId: 'e2' }]));
+
+    await expect(
+      ingestTelemetryEvents(ORG_ID, SERVICE_ID, [metricEvent('e1'), metricEvent('e2')]),
+    ).resolves.toEqual({ accepted: 0, rejected: 0 });
+
     expect(telemetryInsertManyMock).not.toHaveBeenCalled();
   });
 

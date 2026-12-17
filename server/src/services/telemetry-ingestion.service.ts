@@ -173,13 +173,40 @@ export interface IngestEventsResult {
 }
 
 /**
+ * Ensures the target service exists in the organization and is active for
+ * ingestion. Used by the API before enqueue and by the persistence path.
+ */
+export const assertServiceAcceptsIngestion = async (
+  organizationId: string,
+  serviceId: string,
+): Promise<void> => {
+  if (!mongoose.isValidObjectId(serviceId)) {
+    throw new HttpError(404, 'NOT_FOUND', 'Service not found');
+  }
+
+  const service = await Service.findOne({ _id: serviceId, organizationId })
+    .select({ _id: 1, isActive: 1 })
+    .lean<{ _id: mongoose.Types.ObjectId; isActive: boolean } | null>();
+
+  if (!service) {
+    throw new HttpError(404, 'NOT_FOUND', 'Service not found');
+  }
+
+  if (!service.isActive) {
+    throw new HttpError(409, 'CONFLICT', 'Service is inactive');
+  }
+};
+
+/**
  * Validates service ownership/active state, enforces idempotency, and persists
  * events.
  *
  * Contract (deterministic, documented):
  * - On deployments with transaction support the batch is all-or-nothing.
- * - If any eventId in the batch already exists for this service (pre-check), the
- *   whole batch is rejected with 409 and no writes occur.
+ * - If every eventId in the batch is already persisted for this service (pre-check),
+ *   the whole batch is an idempotent no-op returning `{ accepted: 0, rejected: 0 }`.
+ * - If only some eventIds already exist for this service (mixed existing/new batch),
+ *   the whole batch is rejected with 409 and no writes occur.
  * - If a duplicate-key race is detected on the (serviceId, eventId) index, the
  *   batch is rejected with 409, including the driver's bulk insertMany error
  *   shape used inside a transaction.
@@ -195,17 +222,7 @@ export const ingestTelemetryEvents = async (
   serviceId: string,
   events: TelemetryEventInput[],
 ): Promise<IngestEventsResult> => {
-  const service = await Service.findOne({ _id: serviceId, organizationId })
-    .select({ _id: 1, isActive: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId; isActive: boolean } | null>();
-
-  if (!service) {
-    throw new HttpError(404, 'NOT_FOUND', 'Service not found');
-  }
-
-  if (!service.isActive) {
-    throw new HttpError(409, 'CONFLICT', 'Service is inactive');
-  }
+  await assertServiceAcceptsIngestion(organizationId, serviceId);
 
   // Reject in-batch duplicates deterministically before any DB write.
   const seen = new Set<string>();
@@ -223,10 +240,28 @@ export const ingestTelemetryEvents = async (
     eventId: { $in: [...seen] },
   })
     .select({ eventId: 1, _id: 0 })
-    .limit(1)
+    .limit(events.length)
     .lean<{ eventId: string }[]>();
 
   if (existing.length > 0) {
+    const existingIds = new Set(existing.map((row) => row.eventId));
+    const allAlreadyPersisted = events.every((event) => existingIds.has(event.eventId));
+
+    // Idempotent no-op: the full batch is already persisted (e.g. worker retry
+    // after success-before-ack, or a late duplicate submission that bypassed the
+    // queue-level duplicate window). Do not duplicate or partially write.
+    if (allAlreadyPersisted && existingIds.size === events.length) {
+      logger.info('Telemetry batch already persisted; treating as idempotent no-op', {
+        organizationId,
+        serviceId,
+        eventCount: events.length,
+      });
+      return { accepted: 0, rejected: 0 };
+    }
+
+    // Mixed batch (some new, some already persisted): explicit conflict.
+    // The all-or-nothing contract means we cannot claim the batch was fully
+    // persisted; callers/workers must not silently ignore the new events.
     throw new HttpError(
       409,
       'CONFLICT',

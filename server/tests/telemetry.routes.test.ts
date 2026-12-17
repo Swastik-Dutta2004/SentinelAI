@@ -52,6 +52,7 @@ jest.unstable_mockModule('../src/services/ingestion-credential.service.js', () =
 
 jest.unstable_mockModule('../src/services/telemetry-ingestion.service.js', () => ({
   ingestTelemetryEvents: jest.fn(),
+  assertServiceAcceptsIngestion: jest.fn(),
   listTelemetryEvents: jest.fn(),
 }));
 

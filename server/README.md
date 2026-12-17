@@ -4,10 +4,11 @@ SentinelAI is an AI-powered API observability and incident intelligence platform
 APIs, collect telemetry, detect incidents, and use an LLM to analyze errors and suggest possible root
 causes.
 
-This repository contains the backend foundation (Structures 01–04): core email/password
+This repository contains the backend foundation (Structures 01–05): core email/password
 authentication powered by Better Auth, organizations, memberships, monitored-service management, and
-synchronous telemetry ingestion with service-scoped ingestion credentials. Incidents, queues/workers,
-and AI features are intentionally not implemented yet.
+asynchronous telemetry ingestion with service-scoped ingestion credentials. Structure 05 adds a
+BullMQ queue and worker for background persistence. Incidents and AI features are intentionally not
+implemented yet.
 
 ## Backend structure
 
@@ -38,11 +39,16 @@ server/
 │   │   ├── service.routes.ts      # nested service endpoints
 │   │   ├── ingestion-credential.routes.ts # service credential management
 │   │   └── telemetry.routes.ts    # ingestion + member telemetry read
+│   ├── queues/
+│   │   ├── telemetry-ingestion.queue.ts    # queue constants and deterministic job ID
+│   │   ├── telemetry-ingestion.types.ts    # strict job schema and safe error mapping
+│   │   └── telemetry-ingestion.producer.ts # queue client, enqueue, duplicate handling
 │   ├── services/
 │   │   ├── organization.service.ts # organization/membership data access
 │   │   ├── service.service.ts      # organization-scoped service data access
 │   │   ├── ingestion-credential.service.ts # credential lifecycle + verification
-│   │   └── telemetry-ingestion.service.ts  # validation-aware event persistence
+│   │   ├── telemetry-ingestion.service.ts  # validation-aware event persistence
+│   │   └── telemetry-ingestion-queue.service.ts # API-to-queue service and error mapping
 │   ├── validation/
 │   │   ├── organization.validation.ts # Zod schemas for organization input
 │   │   ├── service.validation.ts      # Zod schemas for service input
@@ -59,6 +65,9 @@ server/
 │   │   ├── mongo-error.ts      # duplicate-key/transaction detection
 │   │   ├── slug.ts             # server-side slug normalization
 │   │   └── validation.ts       # Zod request parsing helper
+│   ├── workers/
+│   │   ├── telemetry-ingestion.worker.ts         # BullMQ processor
+│   │   └── telemetry-ingestion.worker.runtime.ts # standalone worker process
 │   ├── app.ts                  # builds the Express app (no connections)
 │   └── server.ts               # startup, connections, graceful shutdown
 ├── tests/
@@ -75,7 +84,9 @@ server/
 │   ├── ingestion-credential.service.test.ts # credential lifecycle + auth
 │   ├── telemetry-ingestion.service.test.ts  # idempotency + persistence
 │   ├── telemetry.routes.test.ts             # credential-management routes
-│   └── telemetry.ingestion.routes.test.ts   # ingestion + read routes
+│   ├── telemetry.ingestion.routes.test.ts   # ingestion + read routes
+│   ├── telemetry-ingestion.queue.test.ts    # queue producer, identity, payload safety, logging
+│   └── telemetry.worker.runtime.test.ts     # worker startup/shutdown lifecycle
 ├── .env.example
 ├── .gitignore
 ├── .prettierrc
@@ -93,7 +104,7 @@ server/
 - MongoDB Atlas with Mongoose and the official `mongodb` driver
 - Better Auth for email/password authentication (MongoDB adapter)
 - Redis with ioredis (BullMQ-compatible connection settings)
-- BullMQ (installed for the agreed stack; no queues or workers exist yet)
+- BullMQ for the Structure 05 telemetry ingestion queue and worker (see below)
 - Zod for environment validation
 - `tsx` for development, `tsc` for production builds
 - Jest and Supertest for tests
@@ -179,8 +190,9 @@ Provide a Redis URL in `REDIS_URL`:
 - Hosted Redis: use the provider's TLS URL, e.g. `rediss://...`
 
 The shared client uses `ioredis` with `maxRetriesPerRequest: null`, which is required for BullMQ
-compatibility. No queues, workers, processors, or jobs are created in this structure. Reconnection
-uses bounded retries so a dead Redis instance fails startup instead of retrying forever.
+compatibility. Structure 05 creates the telemetry ingestion queue and worker described in
+[Telemetry ingestion (Structure 05)](#telemetry-ingestion-structure-05). Reconnection uses bounded
+retries so a dead Redis instance fails startup instead of retrying forever.
 
 ## Local development
 
@@ -394,197 +406,134 @@ curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations/<organ
   claimed. The concurrency regression test models MongoDB's documented write-conflict and
   `TransientTransactionError` retry contract; it does not prove real server-side concurrency safety.
 
-## Telemetry ingestion (Structure 04)
+## Telemetry ingestion (Structure 05)
 
-Structure 04 adds synchronous telemetry ingestion and a bounded member read endpoint. It does not add
-queues, workers, aggregation, incidents, alerts, or AI analysis. Every stored record is scoped by both
-`organizationId` and `serviceId`, and both values are derived from the verified ingestion credential,
-never from the request body.
+Structure 05 keeps the Structure 04 ingestion contract (credential auth, strict validation, service
+scoping, MongoDB uniqueness) but moves persistence to a **BullMQ background worker**.
 
-### Models
+### Queue architecture
 
-| Model                 | Collection              | Key rules                                                                                                                                                                                            |
-| --------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `IngestionCredential` | `ingestion_credentials` | `organizationId`, `serviceId`, non-secret `keyPrefix`, SHA-256 `keyHash` (unique), `createdByUserId`, `revokedAt`; timestamps.                                                                       |
-| `TelemetryEvent`      | `telemetry_events`      | `organizationId`, `serviceId`, `eventId`, `type` (`log` \| `metric`), `timestamp`, `name`, `message`, `level`, `value`, `unit`, bounded `attributes`, server-assigned `receivedAt`, `schemaVersion`. |
+- Queue: `telemetry-ingestion` (BullMQ, Redis/ioredis connection from `REDIS_URL`).
+- Producer: the ingestion HTTP route validates/authenticates the request, then enqueues a
+  validated batch payload. The API does **not** write telemetry to MongoDB.
+- Worker: a separate process (`npm run worker:telemetry`) consumes jobs and calls the existing
+  telemetry persistence service (`ingestTelemetryEvents`), which remains authoritative for scoping,
+  idempotency, duplicate handling, and standalone compensation.
+- Job payload contains only non-secret fields: `organizationId`, `serviceId`, and validated `events`.
+  It never contains raw ingestion credentials, credential hashes, auth tokens, session cookies, or
+  unnecessary user data.
 
-Indexes:
+### Ingestion endpoint
 
-- `telemetry_events` unique `{ serviceId, eventId }` — idempotency scoped to a single service.
-- `telemetry_events` `{ organizationId, serviceId, receivedAt: -1, _id: -1 }` — recent-events reads with a
-  stable tie-break.
-- `ingestion_credentials` unique `{ keyHash }` — deterministic credential lookup.
-- `ingestion_credentials` `{ organizationId, serviceId, createdAt: -1 }` — safe metadata listing.
+`POST /api/ingest/v1/services/:serviceId/events`
 
-### Ingestion credentials
+Request:
 
-- Generated with Node's CSPRNG (`crypto.randomBytes`): `sk_sai_<16-hex-id>_<48-hex-secret>` (72 chars,
-  192 bits of secret entropy).
-- The raw credential is returned **only** in the creation response. Only its SHA-256 hash is persisted;
-  the stored `keyPrefix` is non-secret and is used for operator identification.
-- `keyHash` is never returned by any endpoint. Credentials are matched by hash lookup and then verified
-  with a constant-time comparison.
-- Revocation sets `revokedAt`; revoked credentials are rejected by ingestion immediately.
-- Only organization `owner`/`admin` members may create, list, or revoke credentials. Every operation
-  verifies that the service belongs to the authorized organization.
+- Header: `x-sentinel-ingest-key: sk_sai_.` (service-scoped credential; raw secret shown once at
+  creation). The credential is read only from this header.
+- Body: strict JSON object `{ "events": [ ... ] }` (unknown fields rejected).
 
-| Method   | Path                                                                                  | Access       |
-| -------- | ------------------------------------------------------------------------------------- | ------------ |
-| `POST`   | `/api/v1/organizations/:organizationId/services/:serviceId/credentials`               | Owner, admin |
-| `GET`    | `/api/v1/organizations/:organizationId/services/:serviceId/credentials`               | Owner, admin |
-| `DELETE` | `/api/v1/organizations/:organizationId/services/:serviceId/credentials/:credentialId` | Owner, admin |
+Flow:
 
-Creation returns `201`:
+1. Authenticate ingestion credential.
+2. Verify the credential belongs to the requested `:serviceId` (generic `403` on mismatch).
+3. Verify the target service is active.
+4. Validate the entire batch with existing Zod schemas/limits (all-or-nothing).
+5. Enqueue the validated batch.
+6. Return HTTP `202 Accepted` only after successful queue submission.
 
-```json
-{
-  "credential": {
-    "id": "…",
-    "organizationId": "…",
-    "serviceId": "…",
-    "keyPrefix": "sk_sai_1a2b3c4d5e6f7a8b",
-    "createdByUserId": "…",
-    "createdAt": "2026-01-01T00:00:00.000Z",
-    "revokedAt": null,
-    "secret": "sk_sai_1a2b3c4d5e6f7a8b_…"
-  }
-}
-```
+**Meaning of HTTP 202:** the batch was accepted into the queue; it does **not** mean MongoDB
+persistence has completed. The telemetry read endpoint may not show newly accepted events
+immediately (expected asynchronous delay).
 
-List/revoke responses return the same metadata **without** `secret` or `keyHash`.
+The HTTP body keeps the existing `{ "status": "accepted", "accepted": N, "rejected": 0 }` contract.
+For duplicate/no-op submissions, `accepted` remains the submitted event count; the producer's
+internal `enqueued`/`duplicate` flags are not exposed as new response fields.
 
-### Event contract
+If Redis is unavailable or queue submission fails, the API returns a safe generic
+`503 SERVICE_UNAVAILABLE` with code `SERVICE_UNAVAILABLE` and message `Internal server error`.
+Internal failure details (including Redis/connection information) are logged but are **not** returned
+to clients, and the API does **not** fall back to synchronous persistence.
 
-`POST /api/ingest/v1/services/:serviceId/events` with header
-`x-sentinel-ingest-key: sk_sai_…`. The credential is read only from that header (never the URL or query
-string), and the `:serviceId` in the path must match the credential's service (hex IDs are compared
-case-insensitively).
-
-```json
-{
-  "events": [
-    {
-      "eventId": "evt-1",
-      "type": "log",
-      "timestamp": "2026-01-01T12:00:00.000Z",
-      "name": "checkout",
-      "message": "request failed",
-      "level": "error",
-      "attributes": { "route": "/checkout", "status": 500 }
-    },
-    {
-      "eventId": "evt-2",
-      "type": "metric",
-      "timestamp": "2026-01-01T12:00:00.000Z",
-      "name": "latency_ms",
-      "value": 42.5,
-      "unit": "ms"
-    }
-  ]
-}
-```
-
-Accepted response (`202`):
-
-```json
-{ "status": "accepted", "accepted": 2, "rejected": 0 }
-```
-
-Field rules:
-
-- `eventId`: 1–128 chars matching `[A-Za-z0-9._:-]`, unique per service.
-- `type`: `log` or `metric` only.
-- `timestamp`: ISO 8601 with timezone; rejected if more than 5 minutes in the future or older than 30
-  days.
-- `name`: 1–128 chars. Required for metrics; for logs, `message` or `name` is required.
-- `message`: 1–4000 chars (logs only).
-- `level`: `debug`, `info`, `warn`, or `error` (logs only).
-- `value`: required finite number for metrics (`NaN`/`Infinity` rejected).
-- `unit`: optional 1–32 chars (metrics only).
-- `attributes`: optional flat object, at most 20 keys, keys 1–64 chars, values string (≤512 chars),
-  finite numbers, or booleans. Nested objects/arrays are rejected.
-- Unknown fields — including client-supplied `organizationId`, `serviceId`, `receivedAt`, `id`, or
-  `schemaVersion` — are rejected by the strict schema.
-
-Limits: request bodies are capped at **1 MB** (`express.json`), and each batch must contain
-**1–100 events**. `organizationId`, `serviceId`, `receivedAt`, and `schemaVersion` are always
-server-assigned.
-
-### Duplicate and retry behavior
-
-`eventId` is the idempotency key, unique per service. On deployments with transaction support the
-batch contract is **all-or-nothing** (the standalone fallback below is best-effort):
-
-- In-batch duplicate `eventId` values reject the whole batch with `409 CONFLICT` before any write.
-- If any submitted `eventId` already exists for the service, the whole batch is rejected with
-  `409 CONFLICT` and nothing is written.
-- The same `eventId` may be used by a different service without collision.
-- Only duplicate-key errors on the `{ serviceId, eventId }` index are mapped to `409`; unrelated
-  duplicate-key errors and other database failures propagate (no false success).
-- On replica sets the insert runs in a transaction. On standalone MongoDB the events are inserted
-  sequentially by a best-effort fallback, and partial inserts from this attempt are compensated by
-  deleting the exact inserted IDs. This is not transaction-level atomicity: if compensation fails or
-  the process stops mid-batch, partial records may remain, and the API returns a generic `500` rather
-  than a duplicate `409`.
-
-### Member telemetry read
-
-`GET /api/v1/organizations/:organizationId/services/:serviceId/telemetry?limit=50&offset=0`
-
-- Requires a Better Auth session and organization membership (any role).
-- Verifies the service belongs to the organization; cross-organization service IDs return `404`.
-- `limit` 1–100 (default 50), `offset` default 0; queries are scoped by both `organizationId` and
-  `serviceId`.
-- Ordered by `receivedAt` descending with `_id` as a stable tie-break.
-- Returns only public telemetry fields; credential hashes/secrets are never included.
-
-```json
-{
-  "events": [
-    {
-      "id": "…",
-      "organizationId": "…",
-      "serviceId": "…",
-      "eventId": "evt-1",
-      "type": "log",
-      "timestamp": "2026-01-01T12:00:00.000Z",
-      "name": "checkout",
-      "message": "request failed",
-      "level": "error",
-      "value": null,
-      "unit": null,
-      "attributes": { "route": "/checkout" },
-      "receivedAt": "2026-01-01T12:00:01.000Z",
-      "schemaVersion": 1
-    }
-  ]
-}
-```
-
-### Example
+### Worker startup
 
 ```bash
-# Create a credential (owner/admin session cookie required)
-curl -i -b cookies.txt -X POST \
-  http://localhost:5000/api/v1/organizations/<organizationId>/services/<serviceId>/credentials
+# development (separate process)
+npm run worker:telemetry
 
-# Ingest a batch using the returned secret
-curl -i -X POST http://localhost:5000/api/ingest/v1/services/<serviceId>/events \
-  -H "Content-Type: application/json" \
-  -H "x-sentinel-ingest-key: sk_sai_…" \
-  -d '{"events":[{"eventId":"evt-1","type":"metric","timestamp":"2026-01-01T12:00:00.000Z","name":"latency_ms","value":42.5,"unit":"ms"}]}'
+# production (after build)
+npm run worker:telemetry:prod
 ```
 
-### Structure 04 limitations
+The worker validates config, connects MongoDB and Redis, then starts a BullMQ `Worker`. It is not
+started by the API server import/process.
 
-- Tests use mocked Mongoose models and Better Auth's in-memory adapter. No live MongoDB/Atlas or
-  replica-set verification is claimed, and transaction behavior is exercised via mocks only.
-- SHA-256 is used for credential hashing. This is safe for high-entropy CSPRNG secrets; there is no
-  per-credential salt because lookup is deliberately deterministic by hash.
-- There is no credential rotation, expiration, or automatic cleanup. Revocation is manual.
-- There is no telemetry retention, aggregation, filtering, search, or pagination cursor. Reads are a
-  simple bounded recent-events list.
-- Ingestion is synchronous; queue/worker processing is deferred to a later structure.
+### Retry / backoff / failure policy
+
+- Attempts: **5** (finite, bounded).
+- Backoff: **exponential**, initial delay **1000ms** (BullMQ exponential: 1s, 2s, 4s, 8s, ...).
+- Completed jobs retained: last **1000** and up to **24 hours** (`removeOnComplete` count+age).
+- Failed jobs retained: last **5000** and up to **7 days** (`removeOnFail` count+age) for inspection.
+- Failed jobs are **not** deleted immediately; exhausted jobs remain in BullMQ failed state.
+- No infinite retries.
+
+Error classification:
+
+- Transient DB/network/unknown internal failures: retryable (bounded by attempts).
+- Malformed job payload / validation errors: non-retryable (`UnrecoverableError`).
+- 4xx business conflicts (including duplicate event-id conflicts, inactive/missing service): non-retryable.
+- Raw Mongo duplicate-key errors are also treated as non-retryable defensively.
+- Failures are never converted into success.
+
+A failed job does not crash the worker process. Logs include safe metadata (job id/name/queue,
+org/service IDs, event count, attempt counts, sanitized error) and never raw credentials or full
+telemetry payloads.
+
+### Duplicate / idempotency behavior
+
+- Deterministic BullMQ job id:
+  `telemetry_<serviceId>_<first 32 hex chars (128 bits) of sha256(hex-of-ordered-eventIds)>`
+  (no colon, no secrets/credentials).
+- Repeated submission of the same batch for the same service is deduped at enqueue time when an
+  existing BullMQ job is found in a non-failed state (waiting/active/delayed/completed etc.).
+- If a same-id job is already in **failed** (retained for inspection), enqueue returns `503` and does
+  not silently replace it.
+- BullMQ is **not** exactly-once. MongoDB unique index `{ serviceId: 1, eventId: 1 }` remains the
+  final persistence-level protection.
+- Completed-job retention means a later duplicate submission may not find the old BullMQ job; in that
+  case the worker/persistence layer is the final guard.
+
+Scenarios (explicit):
+
+1. Same batch submitted while first job is waiting/active: producer detects existing job and skips
+   duplicate enqueue (returns accepted response without creating another waiting job).
+2. Same batch submitted after successful processing: producer skips if retained completed job exists;
+   if retention window passed, MongoDB/persistence detects the already-persisted full batch and treats
+   it as an idempotent no-op (`accepted: 0, rejected: 0` internally) so retries do not duplicate/corrupt data.
+3. Different batches with overlapping event IDs: different job IDs may be enqueued; persistence rejects
+   mixed overlap as `409` conflict (all-or-nothing contract) and does not partially persist.
+4. Job retried after worker failure / success-before-ack: persistence pre-check treats a fully
+   already-persisted batch as an idempotent no-op; partial/overlap is rejected as conflict. No
+   duplicate telemetry rows are inserted.
+
+### Redis / lifecycle / limits
+
+- Redis URL is required (`REDIS_URL`) and validated by env config; no hardcoded credentials/URLs.
+- ioredis uses `maxRetriesPerRequest: null` (BullMQ-compatible), lazy connect.
+- Queue/Redis connections are not opened during ordinary route/module imports for tests; queue client
+  is created lazily on enqueue.
+- Worker handles `SIGINT`/`SIGTERM`, stops accepting new jobs (`worker.close()`), closes queue/Redis
+  connections, and exits cleanly. Unhandled rejections/exceptions trigger logged shutdown.
+- Existing API dev/prod scripts unchanged; worker has separate scripts.
+
+### Known limitations (Structure 05)
+
+- No local/dev-process fallback mode: Redis/queue unavailability returns `503` (by design).
+- No queue admin UI, metrics dashboard, alert routing, or incident workflows.
+- BullMQ dedupe is best-effort within retention/state windows; MongoDB uniqueness is the final guard.
+- Standalone MongoDB (no transactions) keeps the Structure 04 best-effort compensation behavior.
+- No end-to-end test against a real Redis + real MongoDB replica set in this environment; behavior is
+  verified by automated unit/route/worker tests with mocks.
 
 ## Health endpoint
 
@@ -703,5 +652,7 @@ without retrying the shutdown. A timeout forces exit if shutdown hangs.
 
 Structures 01–04 intentionally exclude social/OAuth providers, email verification and password reset
 delivery, frontend work, organization invitations or ownership transfer, service credential rotation,
-queue/worker processing, telemetry aggregation or retention jobs, monitoring checks, incident detection,
+telemetry aggregation or retention jobs, monitoring checks, incident detection,
 alerts, billing, and OpenAI integration. Better Auth still owns authentication and its core user tables.
+Structure 05 adds the telemetry ingestion queue and worker described in
+[Telemetry ingestion (Structure 05)](#telemetry-ingestion-structure-05).

@@ -21,6 +21,7 @@ import {
   updateServiceSchema,
 } from '../validation/service.validation.js';
 import { ingestionCredentialRouter } from './ingestion-credential.routes.js';
+import { telemetryAnalyticsRouter } from './telemetry-analytics.routes.js';
 import { telemetryReadRouter } from './telemetry.routes.js';
 
 /**
@@ -32,6 +33,7 @@ export const serviceRouter = Router({ mergeParams: true });
 
 serviceRouter.use('/:serviceId/credentials', ingestionCredentialRouter);
 serviceRouter.use('/:serviceId/telemetry', telemetryReadRouter);
+serviceRouter.use('/:serviceId/analytics', telemetryAnalyticsRouter);
 
 serviceRouter.post(
   '/',

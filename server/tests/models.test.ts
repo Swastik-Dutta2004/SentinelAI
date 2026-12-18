@@ -15,6 +15,12 @@ const isUniqueIndex = (schema: Schema, fields: Record<string, number>): boolean 
   });
 };
 
+const hasIndex = (schema: Schema, fields: Record<string, number>): boolean => {
+  const expected = JSON.stringify(fields);
+
+  return schema.indexes().some(([definition]) => JSON.stringify(definition) === expected);
+};
+
 describe('organization model', () => {
   it('defines a database-level unique index on slug', () => {
     expect(isUniqueIndex(Organization.schema, { slug: 1 })).toBe(true);
@@ -98,6 +104,12 @@ describe('service model', () => {
 describe('telemetry event model', () => {
   it('enforces service-scoped eventId uniqueness with a compound unique index', () => {
     expect(isUniqueIndex(TelemetryEvent.schema, { serviceId: 1, eventId: 1 })).toBe(true);
+  });
+
+  it('defines the analytics timestamp-range index for authorized service queries', () => {
+    expect(
+      hasIndex(TelemetryEvent.schema, { organizationId: 1, serviceId: 1, timestamp: -1 }),
+    ).toBe(true);
   });
 
   it('requires server-controlled scope and core event fields', async () => {

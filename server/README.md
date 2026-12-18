@@ -4,11 +4,12 @@ SentinelAI is an AI-powered API observability and incident intelligence platform
 APIs, collect telemetry, detect incidents, and use an LLM to analyze errors and suggest possible root
 causes.
 
-This repository contains the backend foundation (Structures 01–05): core email/password
-authentication powered by Better Auth, organizations, memberships, monitored-service management, and
-asynchronous telemetry ingestion with service-scoped ingestion credentials. Structure 05 adds a
-BullMQ queue and worker for background persistence. Incidents and AI features are intentionally not
-implemented yet.
+This repository contains the backend foundation (Structures 01-06): core email/password
+authentication powered by Better Auth, organizations, memberships, monitored-service management,
+asynchronous telemetry ingestion with service-scoped ingestion credentials, and a read-only
+service-scoped telemetry analytics layer. Structure 05 adds a BullMQ queue and worker for background
+persistence; Structure 06 adds bounded MongoDB aggregation endpoints for overview and time-series
+metrics. Incidents and AI features are intentionally not implemented yet.
 
 ## Backend structure
 
@@ -405,6 +406,38 @@ curl -i -b cookies.txt -X POST http://localhost:5000/api/v1/organizations/<organ
 - Tests use mocked Mongoose models and Better Auth's in-memory adapter. No live Atlas verification is
   claimed. The concurrency regression test models MongoDB's documented write-conflict and
   `TransientTransactionError` retry contract; it does not prove real server-side concurrency safety.
+
+## Telemetry analytics (Structure 06)
+
+Read-only, service-scoped analytics over **persisted** telemetry events (MongoDB `telemetry_events`). Routes reuse existing auth + organization membership authorization and the same anti-enumeration behavior as telemetry reads (unknown/inaccessible service => `404 NOT_FOUND`).
+
+### Routes
+
+- `GET /api/v1/organizations/:organizationId/services/:serviceId/analytics/overview?from=<ISO>&to=<ISO>`
+- `GET /api/v1/organizations/:organizationId/services/:serviceId/analytics/timeseries?from=<ISO>&to=<ISO>&interval=5m|1h|1d`
+
+Auth: valid Better Auth session cookie; caller must be a member of the organization. No request body, no org id from body.
+
+### Query parameters / validation
+
+- `from`, `to` (required): ISO-8601 date-time **with timezone** (`Z` or `±HH:MM`). Invalid/missing/tz-less values => `400 VALIDATION_ERROR`.
+- `from < to` required. Max range: **30 days** (inclusive bound by difference) => `400`.
+- `interval` (timeseries only): `5m`, `1h`, or `1d`. Default when omitted: `5m` for ranges <= 6h, `1h` for ranges <= 7d, else `1d`. Intervals that would produce > 2000 buckets are rejected (`400`).
+
+### Semantics
+
+- Timezone/bucketing: UTC. Buckets are deterministic and from-anchored (not wall-clock calendar-aligned): the first bucket starts at requested `from` (UTC) and each next bucket starts `+interval` from that anchor. For a non-aligned start like `10:07:00Z` with `interval=5m`, bucket starts are `10:07:00Z, 10:12:00Z, ...` (not `10:05:00Z`). Buckets are chronological, `[bucketStart, bucketEnd)` (end clamped to requested `to`). Empty buckets are returned with zero counts.
+- Event time field: analytics filter/bucket on persisted `timestamp` (client event time, validated at ingestion). `receivedAt` is not used for bucketing.
+- Overview metrics (schema-backed): `totalEvents`; `countsByType` for `log`/`metric`; `error.errorLogCount`, `error.logEventCount`, and `error.errorLogRate`. Error-log rate is defined over persisted log events only: `errorLogRate = errorLogCount / logEventCount`, where `logEventCount` counts persisted events with `type=="log"` and `errorLogCount` counts persisted events with `type=="log" && level=="error"` (message text not inspected). `errorLogRate` is `0` when `logEventCount==0`. This is not a request error rate (the schema has no request identity).
+- Unsupported (explicit, not fabricated): `requestCount` and `averageResponseTime` are returned as `supported:false` with reasons because the schema has no request identifier/HTTP request semantics and no duration/latency/response-time field or unit.
+- Empty range: returns zero totals/counts and zero-filled buckets (no 404).
+- Eventual consistency: ingestion returns `202` after queue acceptance (Structure 05). Events appear in analytics only after worker persistence succeeds; queued-but-not-persisted events are not counted.
+- Duplicates: Mongo unique index `{serviceId:1,eventId:1}` prevents duplicate persisted identities; analytics aggregate persisted docs only.
+
+### Aggregation / index
+
+- MongoDB aggregation pipelines (`$match` first, then `$facet`/group). No raw event loading into app memory, no `$lookup`, no raw payloads returned.
+- Added index: `telemetry_events { organizationId: 1, serviceId: 1, timestamp: -1 }` for the authorized service + bounded time-range match. Existing indexes retained.
 
 ## Telemetry ingestion (Structure 05)
 

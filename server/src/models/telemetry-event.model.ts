@@ -122,5 +122,7 @@ const telemetryEventSchema = new Schema<TelemetryEventRecord>(
 telemetryEventSchema.index({ serviceId: 1, eventId: 1 }, { unique: true });
 // Supports recent-events listing scoped by org+service, newest first, stable tie-break.
 telemetryEventSchema.index({ organizationId: 1, serviceId: 1, receivedAt: -1, _id: -1 });
+// Supports Structure 06 analytics: match by authorized org+service and bounded event timestamp range.
+telemetryEventSchema.index({ organizationId: 1, serviceId: 1, timestamp: -1 });
 
 export const TelemetryEvent = model<TelemetryEventRecord>('TelemetryEvent', telemetryEventSchema);
